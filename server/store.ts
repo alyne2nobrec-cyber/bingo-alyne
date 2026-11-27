@@ -34,8 +34,10 @@ import {
   type PublicQuizQuestion,
   type PublicQuizState,
   type QuizAnswerSummary,
-  type QuizPhase,
+  type QuizCompetitionStatus,
+  type QuizParticipantReviewItem,
   type QuizQuestion,
+  type QuizQuestionAdminStats,
   type QuizRankingEntry,
   type QuizSettings,
   type QuizTimerDuration,
@@ -76,10 +78,17 @@ interface StoredParticipant extends SharedParticipant {
 interface QuizAnswerRecord {
   questionId: string;
   participantId: string;
-  selectedIndex: 0 | 1 | 2 | 3;
+  selectedIndex: -1 | 0 | 1 | 2 | 3;
   isCorrect: boolean;
   pointsEarned: number;
   answeredAtMs: number;
+}
+
+interface QuizParticipantProgress {
+  started: boolean;
+  currentQuestionId: string | null;
+  questionStartedAt: number | null;
+  completed: boolean;
 }
 
 interface StoredPhotoEntry {
@@ -111,15 +120,10 @@ interface StoreState {
     winners: WinnerRecord[];
   };
   quiz: {
-    phase: QuizPhase;
-    pausedFromPhase: 'waiting' | 'question_live' | 'question_revealed' | null;
-    remainingMsOnPause: number | null;
     settings: QuizSettings;
     questions: QuizQuestion[];
-    currentQuestionIndex: number;
-    questionStartedAt: number | null;
-    questionEndsAt: number | null;
     answers: Record<string, Record<string, QuizAnswerRecord>>;
+    participantProgress: Record<string, QuizParticipantProgress>;
   };
   photos: {
     settings: PhotoCompetitionSettings;
@@ -146,18 +150,19 @@ function createDefaultState(): StoreState {
       winners: [],
     },
     quiz: {
-      phase: 'waiting',
-      pausedFromPhase: null,
-      remainingMsOnPause: null,
       settings: {
-        timerSeconds: 20,
-        speedBonusEnabled: true,
+        status: 'open',
+        timerSeconds: 0,
+        speedBonusEnabled: false,
+        revealAnswersImmediately: true,
+        showRanking: true,
       },
-      questions: INITIAL_QUIZ_QUESTIONS.map((q) => ({ ...q, options: [...q.options] as [string, string, string, string] })),
-      currentQuestionIndex: 0,
-      questionStartedAt: null,
-      questionEndsAt: null,
+      questions: INITIAL_QUIZ_QUESTIONS.map((q) => ({
+        ...q,
+        options: [...q.options] as [string, string, string, string],
+      })),
       answers: {},
+      participantProgress: {},
     },
     photos: {
       settings: {
@@ -206,19 +211,38 @@ function loadStateFromDisk(): StoreState {
         ...(parsed.bingo || {}),
         winners: Array.isArray(parsed.bingo?.winners) ? parsed.bingo.winners : [],
       },
-      quiz: {
-        ...defaults.quiz,
-        ...(parsed.quiz || {}),
-        settings: {
-          ...defaults.quiz.settings,
-          ...(parsed.quiz?.settings || {}),
-        },
-        questions:
-          Array.isArray(parsed.quiz?.questions) && parsed.quiz.questions.length > 0
-            ? parsed.quiz.questions
-            : defaults.quiz.questions,
-        answers: parsed.quiz?.answers ?? {},
-      },
+      quiz: (() => {
+        const legacyQuiz = parsed.quiz as
+          | (Partial<StoreState['quiz']> & { phase?: string })
+          | undefined;
+        const isLegacyLive =
+          Boolean(legacyQuiz && 'phase' in legacyQuiz) &&
+          legacyQuiz?.settings?.revealAnswersImmediately === undefined;
+        return {
+          ...defaults.quiz,
+          settings: {
+            ...defaults.quiz.settings,
+            ...(isLegacyLive ? {} : parsed.quiz?.settings || {}),
+            status:
+              parsed.quiz?.settings?.status === 'closed' || legacyQuiz?.phase === 'finished'
+                ? 'closed'
+                : 'open',
+            timerSeconds: isLegacyLive
+              ? 0
+              : ([0, 10, 15, 20, 30] as QuizTimerDuration[]).includes(
+                    (parsed.quiz?.settings?.timerSeconds ?? 0) as QuizTimerDuration,
+                  )
+                ? (parsed.quiz?.settings?.timerSeconds as QuizTimerDuration)
+                : 0,
+          },
+          questions:
+            Array.isArray(parsed.quiz?.questions) && parsed.quiz.questions.length > 0
+              ? parsed.quiz.questions
+              : defaults.quiz.questions,
+          answers: parsed.quiz?.answers ?? {},
+          participantProgress: parsed.quiz?.participantProgress ?? {},
+        };
+      })(),
       photos: {
         ...defaults.photos,
         ...(parsed.photos || {}),
@@ -638,21 +662,8 @@ export function resetLocalBingo(): void {
 }
 
 /* ============================================================================
- * QUIZ AO VIVO ENGINE
+ * QUIZ INDIVIDUAL / ASSÍNCRONO ENGINE
  * ============================================================================ */
-
-export function reconcileQuizTimer(): boolean {
-  if (
-    store.quiz.phase === 'question_live' &&
-    store.quiz.questionEndsAt !== null &&
-    Date.now() >= store.quiz.questionEndsAt
-  ) {
-    store.quiz.phase = 'question_revealed';
-    schedulePersist();
-    return true;
-  }
-  return false;
-}
 
 export function computeQuizRanking(): QuizRankingEntry[] {
   const scoreMap = new Map<
@@ -660,7 +671,8 @@ export function computeQuizRanking(): QuizRankingEntry[] {
     { score: number; correctCount: number; answeredCount: number }
   >();
 
-  for (const qAnswers of Object.values(store.quiz.answers)) {
+  for (const q of store.quiz.questions) {
+    const qAnswers = store.quiz.answers[q.id] ?? {};
     for (const ans of Object.values(qAnswers)) {
       const current = scoreMap.get(ans.participantId) ?? {
         score: 0,
@@ -671,6 +683,12 @@ export function computeQuizRanking(): QuizRankingEntry[] {
       current.answeredCount += 1;
       if (ans.isCorrect) current.correctCount += 1;
       scoreMap.set(ans.participantId, current);
+    }
+  }
+
+  for (const [pid, prog] of Object.entries(store.quiz.participantProgress)) {
+    if (prog.started && !scoreMap.has(pid) && store.participants[pid]) {
+      scoreMap.set(pid, { score: 0, correctCount: 0, answeredCount: 0 });
     }
   }
 
@@ -699,118 +717,338 @@ export function computeQuizRanking(): QuizRankingEntry[] {
   }));
 }
 
-export function getPublicQuizState(
-  participantId: string | null,
-  connectedParticipantIds: Set<string>,
-): PublicQuizState {
-  reconcileQuizTimer();
-  const q = store.quiz.questions[store.quiz.currentQuestionIndex] ?? null;
-  const includeCorrect =
-    store.quiz.phase === 'question_revealed' || store.quiz.phase === 'finished';
+function getParticipantQuizMetrics(participantId: string | null): {
+  startedCount: number;
+  completedCount: number;
+  answeredCount: number;
+  correctCount: number;
+  score: number;
+  firstUnansweredIndex: number;
+} {
+  const questions = store.quiz.questions;
+  const startedSet = new Set<string>();
+  const answeredByParticipant = new Map<string, number>();
 
-  const currentQuestion: PublicQuizQuestion | null = q
-    ? {
-        id: q.id,
-        prompt: q.prompt,
-        options: q.options,
-        isExample: q.isExample,
-        funFact: includeCorrect ? q.funFact : undefined,
-        correctIndex: includeCorrect ? q.correctIndex : undefined,
-      }
-    : null;
-
-  const qAnswers = q ? store.quiz.answers[q.id] ?? {} : {};
-  const counts: [number, number, number, number] = [0, 0, 0, 0];
-  let totalAnswers = 0;
-  for (const ans of Object.values(qAnswers)) {
-    totalAnswers += 1;
-    if (ans.selectedIndex >= 0 && ans.selectedIndex <= 3) {
-      counts[ans.selectedIndex] += 1;
+  for (const [pid, prog] of Object.entries(store.quiz.participantProgress)) {
+    if (prog.started && store.participants[pid]) {
+      startedSet.add(pid);
     }
   }
 
-  let myAnswer: QuizAnswerSummary | null = null;
-  if (participantId && q && qAnswers[participantId]) {
-    const mine = qAnswers[participantId];
-    myAnswer = {
-      questionId: mine.questionId,
-      selectedIndex: mine.selectedIndex,
-      isCorrect: includeCorrect ? mine.isCorrect : false,
-      pointsEarned: includeCorrect ? mine.pointsEarned : 0,
-      answeredAtMs: mine.answeredAtMs,
-    };
+  let myAnswered = 0;
+  let myCorrect = 0;
+  let myScore = 0;
+  let firstUnansweredIndex = -1;
+
+  questions.forEach((q, idx) => {
+    const qAns = store.quiz.answers[q.id] ?? {};
+    for (const [pid, ans] of Object.entries(qAns)) {
+      if (!store.participants[pid]) continue;
+      startedSet.add(pid);
+      answeredByParticipant.set(pid, (answeredByParticipant.get(pid) ?? 0) + 1);
+      if (participantId && pid === participantId) {
+        myAnswered += 1;
+        myScore += ans.pointsEarned;
+        if (ans.isCorrect) myCorrect += 1;
+      }
+    }
+    if (firstUnansweredIndex === -1 && participantId && !qAns[participantId]) {
+      firstUnansweredIndex = idx;
+    }
+  });
+
+  let completedCount = 0;
+  if (questions.length > 0) {
+    for (const pid of startedSet) {
+      const count = answeredByParticipant.get(pid) ?? 0;
+      const prog = store.quiz.participantProgress[pid];
+      if (count >= questions.length && (!prog || prog.currentQuestionId === null || prog.completed)) {
+        completedCount += 1;
+      }
+    }
   }
 
   return {
-    phase: store.quiz.phase,
-    settings: store.quiz.settings,
-    totalQuestions: store.quiz.questions.length,
-    currentQuestionIndex: store.quiz.currentQuestionIndex,
+    startedCount: startedSet.size,
+    completedCount,
+    answeredCount: myAnswered,
+    correctCount: myCorrect,
+    score: myScore,
+    firstUnansweredIndex,
+  };
+}
+
+function toPublicQuestion(q: QuizQuestion, includeCorrect: boolean): PublicQuizQuestion {
+  return {
+    id: q.id,
+    prompt: q.prompt,
+    options: q.options,
+    isExample: q.isExample,
+    funFact: includeCorrect ? q.funFact : undefined,
+    correctIndex: includeCorrect ? q.correctIndex : undefined,
+  };
+}
+
+function toPublicAnswerSummary(
+  ans: QuizAnswerRecord | undefined,
+  revealDetails: boolean,
+): QuizAnswerSummary | null {
+  if (!ans) return null;
+  return {
+    questionId: ans.questionId,
+    selectedIndex: ans.selectedIndex,
+    isCorrect: revealDetails ? ans.isCorrect : null,
+    pointsEarned: revealDetails ? ans.pointsEarned : null,
+    answeredAtMs: ans.answeredAtMs,
+  };
+}
+
+export function getPublicQuizState(
+  participantId: string | null,
+  _connectedParticipantIds?: Set<string>,
+): PublicQuizState {
+  const { settings, questions } = store.quiz;
+  const metrics = getParticipantQuizMetrics(participantId);
+  const fullRanking = computeQuizRanking();
+  const isClosed = settings.status === 'closed';
+  const showScores = isClosed || settings.revealAnswersImmediately;
+  const exposeRanking = isClosed || settings.showRanking;
+
+  const prog = participantId ? store.quiz.participantProgress[participantId] : undefined;
+  const hasStarted = Boolean(prog?.started) || metrics.answeredCount > 0;
+
+  let currentQuestionIndex = 0;
+  let currentQuestion: PublicQuizQuestion | null = null;
+  let currentQuestionAnswer: QuizAnswerSummary | null = null;
+  let questionStartedAt: number | null = null;
+  let questionEndsAt: number | null = null;
+  let isCompleted = false;
+
+  if (questions.length > 0 && participantId && hasStarted && !isClosed) {
+    let targetIdx = -1;
+    if (prog?.currentQuestionId) {
+      const idx = questions.findIndex((q) => q.id === prog.currentQuestionId);
+      if (idx !== -1) {
+        targetIdx = idx;
+      }
+    }
+    if (targetIdx === -1 && metrics.firstUnansweredIndex !== -1) {
+      targetIdx = metrics.firstUnansweredIndex;
+    }
+
+    if (targetIdx === -1) {
+      isCompleted = metrics.answeredCount >= questions.length;
+    } else {
+      currentQuestionIndex = targetIdx;
+      const targetQ = questions[targetIdx];
+      const existingAns = store.quiz.answers[targetQ.id]?.[participantId];
+      const revealThis = settings.revealAnswersImmediately && Boolean(existingAns);
+      currentQuestion = toPublicQuestion(targetQ, revealThis);
+      currentQuestionAnswer = toPublicAnswerSummary(existingAns, settings.revealAnswersImmediately);
+      if (!existingAns && settings.timerSeconds > 0 && prog?.currentQuestionId === targetQ.id) {
+        questionStartedAt = prog.questionStartedAt;
+        questionEndsAt =
+          prog.questionStartedAt !== null
+            ? prog.questionStartedAt + settings.timerSeconds * 1000
+            : null;
+      }
+    }
+  } else if (questions.length > 0 && isClosed) {
+    isCompleted = metrics.answeredCount >= questions.length;
+  }
+
+  const reviewItems: QuizParticipantReviewItem[] = [];
+  if (participantId) {
+    for (const q of questions) {
+      const ans = store.quiz.answers[q.id]?.[participantId];
+      if (!isClosed && !ans) continue;
+      const revealThis = isClosed || (settings.revealAnswersImmediately && Boolean(ans));
+      reviewItems.push({
+        question: toPublicQuestion(q, revealThis),
+        answer: toPublicAnswerSummary(ans, isClosed || settings.revealAnswersImmediately),
+      });
+    }
+  }
+
+  const myRankEntry = participantId
+    ? fullRanking.find((r) => r.participantId === participantId) ?? null
+    : null;
+
+  return {
+    status: settings.status,
+    settings,
+    totalQuestions: questions.length,
+    hasStarted,
+    isCompleted,
+    answeredCount: metrics.answeredCount,
+    correctCount: showScores ? metrics.correctCount : null,
+    myScore: showScores ? metrics.score : null,
+    myRank: exposeRanking ? myRankEntry?.rank ?? null : null,
+    currentQuestionIndex,
     currentQuestion,
-    questionStartedAt: store.quiz.questionStartedAt,
-    questionEndsAt: store.quiz.questionEndsAt,
+    currentQuestionAnswer,
+    questionStartedAt,
+    questionEndsAt,
     serverNow: Date.now(),
-    connectedCount: connectedParticipantIds.size,
-    questionStats: {
-      totalAnswers,
-      countsByOption: counts,
-    },
-    ranking: computeQuizRanking(),
-    myAnswer,
+    participantsStartedCount: metrics.startedCount,
+    participantsCompletedCount: metrics.completedCount,
+    ranking: exposeRanking ? fullRanking : null,
+    reviewItems,
   };
 }
 
 export function getAdminQuizState(connectedParticipantIds: Set<string>): AdminQuizState {
-  const base = getPublicQuizState(null, connectedParticipantIds);
-  const connectedParticipants = Array.from(connectedParticipantIds)
-    .map((id) => store.participants[id])
-    .filter((p): p is StoredParticipant => Boolean(p))
-    .map((p) => ({ id: p.id, name: p.name, recoveryCode: p.recoveryCode }));
+  const { settings, questions } = store.quiz;
+  const metrics = getParticipantQuizMetrics(null);
+  const questionStats: Record<string, QuizQuestionAdminStats> = {};
+
+  for (const q of questions) {
+    const qAnswers = store.quiz.answers[q.id] ?? {};
+    const counts: [number, number, number, number] = [0, 0, 0, 0];
+    let totalAnswers = 0;
+    let correctCount = 0;
+    for (const ans of Object.values(qAnswers)) {
+      totalAnswers += 1;
+      if (ans.isCorrect) correctCount += 1;
+      if (
+        ans.selectedIndex === 0 ||
+        ans.selectedIndex === 1 ||
+        ans.selectedIndex === 2 ||
+        ans.selectedIndex === 3
+      ) {
+        counts[ans.selectedIndex] += 1;
+      }
+    }
+    questionStats[q.id] = {
+      questionId: q.id,
+      totalAnswers,
+      correctCount,
+      countsByOption: counts,
+    };
+  }
 
   return {
-    ...base,
-    questions: store.quiz.questions,
-    connectedParticipants,
+    status: settings.status,
+    settings,
+    totalQuestions: questions.length,
+    questions,
+    questionStats,
+    ranking: computeQuizRanking(),
+    participantsStartedCount: metrics.startedCount,
+    participantsCompletedCount: metrics.completedCount,
+    connectedCount: connectedParticipantIds.size,
   };
 }
 
-export function submitQuizAnswer(participantId: string, selectedIndex: number): QuizAnswerSummary {
-  reconcileQuizTimer();
+export function startParticipantQuiz(participantId: string): void {
+  const p = store.participants[participantId];
+  if (!p) {
+    throw new Error('Identifique-se antes de iniciar o Quiz.');
+  }
+  if (store.quiz.settings.status !== 'open') {
+    throw new Error('O Quiz já foi encerrado pela organização.');
+  }
+  if (store.quiz.questions.length === 0) {
+    throw new Error('Ainda não há perguntas disponíveis no Quiz.');
+  }
+
+  const existing = store.quiz.participantProgress[participantId];
+  if (existing && existing.started && existing.currentQuestionId) {
+    const stillExists = store.quiz.questions.some((q) => q.id === existing.currentQuestionId);
+    if (stillExists) {
+      return;
+    }
+  }
+
+  const firstUnanswered = store.quiz.questions.find(
+    (q) => !store.quiz.answers[q.id]?.[participantId],
+  );
+  if (!firstUnanswered) {
+    store.quiz.participantProgress[participantId] = {
+      started: true,
+      currentQuestionId: null,
+      questionStartedAt: null,
+      completed: true,
+    };
+  } else {
+    store.quiz.participantProgress[participantId] = {
+      started: true,
+      currentQuestionId: firstUnanswered.id,
+      questionStartedAt: Date.now(),
+      completed: false,
+    };
+  }
+  schedulePersist();
+}
+
+export function submitQuizAnswer(
+  participantId: string,
+  questionId: string,
+  selectedIndex: number,
+): QuizAnswerSummary {
   const p = store.participants[participantId];
   if (!p) {
     throw new Error('Identifique-se antes de responder ao Quiz.');
   }
-  if (store.quiz.phase !== 'question_live') {
-    throw new Error('Nenhuma pergunta está aberta para respostas neste momento.');
+  if (store.quiz.settings.status !== 'open') {
+    throw new Error('O Quiz já foi encerrado pela organização.');
   }
-  const q = store.quiz.questions[store.quiz.currentQuestionIndex];
+  const q = store.quiz.questions.find((item) => item.id === questionId);
   if (!q) {
-    throw new Error('Pergunta atual não encontrada.');
+    throw new Error('Pergunta não encontrada.');
   }
   if (!Number.isInteger(selectedIndex) || selectedIndex < 0 || selectedIndex > 3) {
     throw new Error('Alternativa inválida.');
-  }
-
-  const now = Date.now();
-  const endsAt = store.quiz.questionEndsAt ?? now;
-  if (now > endsAt + 400) {
-    reconcileQuizTimer();
-    throw new Error('Tempo esgotado! As respostas para esta pergunta já foram bloqueadas.');
   }
 
   if (!store.quiz.answers[q.id]) {
     store.quiz.answers[q.id] = {};
   }
   if (store.quiz.answers[q.id][participantId]) {
-    throw new Error('Você já enviou sua resposta para esta pergunta.');
+    throw new Error('Você já respondeu a esta pergunta.');
+  }
+
+  const now = Date.now();
+  const prog = store.quiz.participantProgress[participantId] ?? {
+    started: true,
+    currentQuestionId: q.id,
+    questionStartedAt: now,
+    completed: false,
+  };
+  store.quiz.participantProgress[participantId] = {
+    ...prog,
+    started: true,
+    currentQuestionId: q.id,
+    completed: false,
+  };
+
+  const timerSeconds = store.quiz.settings.timerSeconds;
+  const startedAt = prog.currentQuestionId === q.id ? prog.questionStartedAt : now;
+
+  if (timerSeconds > 0 && startedAt !== null) {
+    const endsAt = startedAt + timerSeconds * 1000;
+    if (now > endsAt + 1500) {
+      const timeoutRecord: QuizAnswerRecord = {
+        questionId: q.id,
+        participantId,
+        selectedIndex: -1,
+        isCorrect: false,
+        pointsEarned: 0,
+        answeredAtMs: now,
+      };
+      store.quiz.answers[q.id][participantId] = timeoutRecord;
+      schedulePersist();
+      return toPublicAnswerSummary(timeoutRecord, store.quiz.settings.revealAnswersImmediately)!;
+    }
   }
 
   const isCorrect = selectedIndex === q.correctIndex;
   let pointsEarned = 0;
   if (isCorrect) {
     pointsEarned = 100;
-    if (store.quiz.settings.speedBonusEnabled && store.quiz.questionStartedAt !== null) {
-      const totalMs = Math.max(1000, store.quiz.settings.timerSeconds * 1000);
+    if (timerSeconds > 0 && store.quiz.settings.speedBonusEnabled && startedAt !== null) {
+      const totalMs = Math.max(1000, timerSeconds * 1000);
+      const endsAt = startedAt + totalMs;
       const remainingMs = Math.max(0, endsAt - now);
       const speedBonus = Math.round(50 * (remainingMs / totalMs));
       pointsEarned += speedBonus;
@@ -828,25 +1066,99 @@ export function submitQuizAnswer(participantId: string, selectedIndex: number): 
   store.quiz.answers[q.id][participantId] = record;
   schedulePersist();
 
-  return {
-    questionId: q.id,
-    selectedIndex: record.selectedIndex,
-    isCorrect: false,
-    pointsEarned: 0,
-    answeredAtMs: now,
-  };
+  return toPublicAnswerSummary(record, store.quiz.settings.revealAnswersImmediately)!;
+}
+
+export function advanceParticipantQuiz(participantId: string): void {
+  const p = store.participants[participantId];
+  if (!p) {
+    throw new Error('Identifique-se antes de continuar o Quiz.');
+  }
+  if (store.quiz.settings.status !== 'open') {
+    throw new Error('O Quiz já foi encerrado pela organização.');
+  }
+
+  const prog = store.quiz.participantProgress[participantId];
+  const now = Date.now();
+
+  if (prog?.currentQuestionId) {
+    const currentQ = store.quiz.questions.find((q) => q.id === prog.currentQuestionId);
+    if (currentQ && !store.quiz.answers[currentQ.id]?.[participantId]) {
+      const timerSeconds = store.quiz.settings.timerSeconds;
+      const expired =
+        timerSeconds > 0 &&
+        prog.questionStartedAt !== null &&
+        now >= prog.questionStartedAt + timerSeconds * 1000;
+      if (!expired) {
+        throw new Error('Selecione uma alternativa antes de avançar para a próxima pergunta.');
+      }
+      if (!store.quiz.answers[currentQ.id]) {
+        store.quiz.answers[currentQ.id] = {};
+      }
+      store.quiz.answers[currentQ.id][participantId] = {
+        questionId: currentQ.id,
+        participantId,
+        selectedIndex: -1,
+        isCorrect: false,
+        pointsEarned: 0,
+        answeredAtMs: now,
+      };
+    }
+  }
+
+  const currentIdx = prog?.currentQuestionId
+    ? store.quiz.questions.findIndex((q) => q.id === prog.currentQuestionId)
+    : -1;
+
+  let nextQuestion: QuizQuestion | undefined;
+  if (currentIdx >= 0) {
+    nextQuestion = store.quiz.questions
+      .slice(currentIdx + 1)
+      .find((q) => !store.quiz.answers[q.id]?.[participantId]);
+  }
+  if (!nextQuestion) {
+    nextQuestion = store.quiz.questions.find(
+      (q) => !store.quiz.answers[q.id]?.[participantId],
+    );
+  }
+
+  if (!nextQuestion) {
+    store.quiz.participantProgress[participantId] = {
+      started: true,
+      currentQuestionId: null,
+      questionStartedAt: null,
+      completed: true,
+    };
+  } else {
+    store.quiz.participantProgress[participantId] = {
+      started: true,
+      currentQuestionId: nextQuestion.id,
+      questionStartedAt: now,
+      completed: false,
+    };
+  }
+  schedulePersist();
 }
 
 export function updateQuizSettings(input: Partial<QuizSettings>): QuizSettings {
+  if (input.status === 'open' || input.status === 'closed') {
+    store.quiz.settings.status = input.status;
+  }
   if (input.timerSeconds !== undefined) {
-    const allowed: QuizTimerDuration[] = [10, 15, 20, 30];
+    const allowed: QuizTimerDuration[] = [0, 10, 15, 20, 30];
     if (!allowed.includes(input.timerSeconds)) {
-      throw new Error('Tempo permitido: 10, 15, 20 ou 30 segundos.');
+      throw new Error('Tempo permitido: Sem limite, 10, 15, 20 ou 30 segundos.');
     }
     store.quiz.settings.timerSeconds = input.timerSeconds;
   }
   if (typeof input.speedBonusEnabled === 'boolean') {
     store.quiz.settings.speedBonusEnabled = input.speedBonusEnabled;
+  }
+  if (typeof input.revealAnswersImmediately === 'boolean') {
+    store.quiz.settings.revealAnswersImmediately = input.revealAnswersImmediately;
+  }
+  if (typeof input.showRanking === 'boolean') {
+    store.quiz.settings.showRanking = input.showRanking;
   }
   schedulePersist();
   return store.quiz.settings;
@@ -944,115 +1256,32 @@ export function deleteQuizQuestion(questionId: string): void {
   if (idx === -1) throw new Error('Pergunta não encontrada.');
   store.quiz.questions.splice(idx, 1);
   delete store.quiz.answers[questionId];
-  if (store.quiz.currentQuestionIndex >= store.quiz.questions.length) {
-    store.quiz.currentQuestionIndex = Math.max(0, store.quiz.questions.length - 1);
+  for (const prog of Object.values(store.quiz.participantProgress)) {
+    if (prog.currentQuestionId === questionId) {
+      prog.currentQuestionId = null;
+      prog.questionStartedAt = null;
+    }
   }
   schedulePersist();
 }
 
-export function controlQuiz(
-  action:
-    | 'start_quiz'
-    | 'start_question'
-    | 'end_question'
-    | 'next_question'
-    | 'pause'
-    | 'resume'
-    | 'finish'
-    | 'reset',
-  questionIndex?: number,
-): void {
-  const total = store.quiz.questions.length;
-  if (total === 0) throw new Error('Cadastre perguntas antes de iniciar o Quiz.');
-
-  const now = Date.now();
-  const durationMs = store.quiz.settings.timerSeconds * 1000;
-
+export function controlQuiz(action: 'finish' | 'reopen' | 'reset'): void {
+  if (store.quiz.questions.length === 0) {
+    throw new Error('Cadastre perguntas antes de controlar o Quiz.');
+  }
   switch (action) {
-    case 'start_quiz': {
-      store.quiz.currentQuestionIndex = 0;
-      store.quiz.phase = 'question_live';
-      store.quiz.pausedFromPhase = null;
-      store.quiz.remainingMsOnPause = null;
-      store.quiz.questionStartedAt = now;
-      store.quiz.questionEndsAt = now + durationMs;
-      break;
-    }
-    case 'start_question': {
-      const targetIdx =
-        typeof questionIndex === 'number' && questionIndex >= 0 && questionIndex < total
-          ? questionIndex
-          : store.quiz.currentQuestionIndex;
-      store.quiz.currentQuestionIndex = targetIdx;
-      store.quiz.phase = 'question_live';
-      store.quiz.pausedFromPhase = null;
-      store.quiz.remainingMsOnPause = null;
-      store.quiz.questionStartedAt = now;
-      store.quiz.questionEndsAt = now + durationMs;
-      break;
-    }
-    case 'end_question': {
-      if (store.quiz.phase === 'question_live' || store.quiz.phase === 'paused') {
-        store.quiz.phase = 'question_revealed';
-        store.quiz.pausedFromPhase = null;
-        store.quiz.remainingMsOnPause = null;
-      }
-      break;
-    }
-    case 'next_question': {
-      const nextIdx = store.quiz.currentQuestionIndex + 1;
-      if (nextIdx >= total) {
-        store.quiz.phase = 'finished';
-        store.quiz.questionStartedAt = null;
-        store.quiz.questionEndsAt = null;
-      } else {
-        store.quiz.currentQuestionIndex = nextIdx;
-        store.quiz.phase = 'question_live';
-        store.quiz.pausedFromPhase = null;
-        store.quiz.remainingMsOnPause = null;
-        store.quiz.questionStartedAt = now;
-        store.quiz.questionEndsAt = now + durationMs;
-      }
-      break;
-    }
-    case 'pause': {
-      if (store.quiz.phase === 'paused' || store.quiz.phase === 'finished') break;
-      store.quiz.pausedFromPhase = store.quiz.phase;
-      if (store.quiz.phase === 'question_live' && store.quiz.questionEndsAt !== null) {
-        store.quiz.remainingMsOnPause = Math.max(1000, store.quiz.questionEndsAt - now);
-      } else {
-        store.quiz.remainingMsOnPause = null;
-      }
-      store.quiz.phase = 'paused';
-      break;
-    }
-    case 'resume': {
-      if (store.quiz.phase !== 'paused') break;
-      const prev = store.quiz.pausedFromPhase || 'waiting';
-      store.quiz.phase = prev;
-      if (prev === 'question_live') {
-        const rem = store.quiz.remainingMsOnPause ?? durationMs;
-        store.quiz.questionStartedAt = now - Math.max(0, durationMs - rem);
-        store.quiz.questionEndsAt = now + rem;
-      }
-      store.quiz.pausedFromPhase = null;
-      store.quiz.remainingMsOnPause = null;
-      break;
-    }
     case 'finish': {
-      store.quiz.phase = 'finished';
-      store.quiz.pausedFromPhase = null;
-      store.quiz.remainingMsOnPause = null;
+      store.quiz.settings.status = 'closed';
+      break;
+    }
+    case 'reopen': {
+      store.quiz.settings.status = 'open';
       break;
     }
     case 'reset': {
-      store.quiz.phase = 'waiting';
-      store.quiz.pausedFromPhase = null;
-      store.quiz.remainingMsOnPause = null;
-      store.quiz.currentQuestionIndex = 0;
-      store.quiz.questionStartedAt = null;
-      store.quiz.questionEndsAt = null;
+      store.quiz.settings.status = 'open';
       store.quiz.answers = {};
+      store.quiz.participantProgress = {};
       break;
     }
   }

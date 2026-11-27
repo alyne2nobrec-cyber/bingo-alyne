@@ -109,13 +109,31 @@ export async function adminBingoActionLocalApi(
 }
 
 /* ============================================================================
- * QUIZ API
+ * QUIZ API (INDIVIDUAL / NO SEU RITMO)
  * ============================================================================ */
 
-export async function submitQuizAnswerApi(participantId: string, selectedIndex: number) {
+export async function startQuizApi(participantId: string) {
+  return apiJson<{ state: PublicQuizState }>('/api/quiz/start', {
+    method: 'POST',
+    body: JSON.stringify({ participantId }),
+  });
+}
+
+export async function submitQuizAnswerApi(
+  participantId: string,
+  questionId: string,
+  selectedIndex: number,
+) {
   return apiJson<{ state: PublicQuizState }>('/api/quiz/answer', {
     method: 'POST',
-    body: JSON.stringify({ participantId, selectedIndex }),
+    body: JSON.stringify({ participantId, questionId, selectedIndex }),
+  });
+}
+
+export async function nextQuizQuestionApi(participantId: string) {
+  return apiJson<{ state: PublicQuizState }>('/api/quiz/next', {
+    method: 'POST',
+    body: JSON.stringify({ participantId }),
   });
 }
 
@@ -126,7 +144,7 @@ export async function fetchAdminQuizApi(token: string): Promise<AdminQuizState> 
 }
 
 export async function updateQuizSettingsApi(token: string, settings: Partial<QuizSettings>) {
-  return apiJson('/api/admin/quiz/settings', {
+  return apiJson<{ settings: QuizSettings; adminState: AdminQuizState }>('/api/admin/quiz/settings', {
     method: 'PUT',
     headers: adminHeaders(token),
     body: JSON.stringify(settings),
@@ -172,23 +190,11 @@ export async function deleteQuizQuestionApi(token: string, questionId: string) {
   );
 }
 
-export async function controlQuizApi(
-  token: string,
-  action:
-    | 'start_quiz'
-    | 'start_question'
-    | 'end_question'
-    | 'next_question'
-    | 'pause'
-    | 'resume'
-    | 'finish'
-    | 'reset',
-  questionIndex?: number,
-) {
+export async function controlQuizApi(token: string, action: 'finish' | 'reopen' | 'reset') {
   return apiJson<{ adminState: AdminQuizState }>('/api/admin/quiz/control', {
     method: 'POST',
     headers: adminHeaders(token),
-    body: JSON.stringify({ action, questionIndex }),
+    body: JSON.stringify({ action }),
   });
 }
 
@@ -386,18 +392,31 @@ export async function exportCorreioResultsApi(token: string) {
  * ============================================================================ */
 
 const INITIAL_QUIZ_STATE: PublicQuizState = {
-  phase: 'waiting',
-  settings: { timerSeconds: 20, speedBonusEnabled: true },
+  status: 'open',
+  settings: {
+    status: 'open',
+    timerSeconds: 0,
+    speedBonusEnabled: false,
+    revealAnswersImmediately: true,
+    showRanking: true,
+  },
   totalQuestions: 15,
+  hasStarted: false,
+  isCompleted: false,
+  answeredCount: 0,
+  correctCount: 0,
+  myScore: 0,
+  myRank: null,
   currentQuestionIndex: 0,
   currentQuestion: null,
+  currentQuestionAnswer: null,
   questionStartedAt: null,
   questionEndsAt: null,
   serverNow: Date.now(),
-  connectedCount: 0,
-  questionStats: { totalAnswers: 0, countsByOption: [0, 0, 0, 0] },
+  participantsStartedCount: 0,
+  participantsCompletedCount: 0,
   ranking: [],
-  myAnswer: null,
+  reviewItems: [],
 };
 
 const INITIAL_PHOTOS_STATE: PublicPhotosState = {

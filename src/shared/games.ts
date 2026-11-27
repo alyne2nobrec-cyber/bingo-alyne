@@ -8,11 +8,11 @@ export interface SharedParticipant {
 }
 
 /* ============================================================================
- * QUIZ AO VIVO — QUEM CONHECE A ALYNE DE VERDADE?
+ * QUIZ — QUEM CONHECE A ALYNE DE VERDADE?
  * ============================================================================ */
 
-export type QuizPhase = 'waiting' | 'question_live' | 'question_revealed' | 'paused' | 'finished';
-export type QuizTimerDuration = 10 | 15 | 20 | 30;
+export type QuizCompetitionStatus = 'open' | 'closed';
+export type QuizTimerDuration = 0 | 10 | 15 | 20 | 30;
 
 export interface QuizQuestion {
   id: string;
@@ -29,19 +29,22 @@ export interface PublicQuizQuestion {
   options: [string, string, string, string];
   isExample?: boolean;
   funFact?: string;
-  correctIndex?: 0 | 1 | 2 | 3; // Only populated when revealed or finished (or for admin)
+  correctIndex?: 0 | 1 | 2 | 3;
 }
 
 export interface QuizSettings {
+  status: QuizCompetitionStatus;
   timerSeconds: QuizTimerDuration;
   speedBonusEnabled: boolean;
+  revealAnswersImmediately: boolean;
+  showRanking: boolean;
 }
 
 export interface QuizAnswerSummary {
   questionId: string;
   selectedIndex: number;
-  isCorrect: boolean;
-  pointsEarned: number;
+  isCorrect: boolean | null;
+  pointsEarned: number | null;
   answeredAtMs: number;
 }
 
@@ -54,29 +57,50 @@ export interface QuizRankingEntry {
   answeredCount: number;
 }
 
-export interface QuizQuestionStats {
+export interface QuizQuestionAdminStats {
+  questionId: string;
   totalAnswers: number;
+  correctCount: number;
   countsByOption: [number, number, number, number];
 }
 
+export interface QuizParticipantReviewItem {
+  question: PublicQuizQuestion;
+  answer: QuizAnswerSummary | null;
+}
+
 export interface PublicQuizState {
-  phase: QuizPhase;
+  status: QuizCompetitionStatus;
   settings: QuizSettings;
   totalQuestions: number;
+  hasStarted: boolean;
+  isCompleted: boolean;
+  answeredCount: number;
+  correctCount: number | null;
+  myScore: number | null;
+  myRank: number | null;
   currentQuestionIndex: number;
   currentQuestion: PublicQuizQuestion | null;
+  currentQuestionAnswer: QuizAnswerSummary | null;
   questionStartedAt: number | null;
   questionEndsAt: number | null;
   serverNow: number;
-  connectedCount: number;
-  questionStats: QuizQuestionStats;
-  ranking: QuizRankingEntry[];
-  myAnswer: QuizAnswerSummary | null;
+  participantsStartedCount: number;
+  participantsCompletedCount: number;
+  ranking: QuizRankingEntry[] | null;
+  reviewItems: QuizParticipantReviewItem[];
 }
 
-export interface AdminQuizState extends PublicQuizState {
+export interface AdminQuizState {
+  status: QuizCompetitionStatus;
+  settings: QuizSettings;
+  totalQuestions: number;
   questions: QuizQuestion[];
-  connectedParticipants: Array<{ id: string; name: string; recoveryCode: string }>;
+  questionStats: Record<string, QuizQuestionAdminStats>;
+  ranking: QuizRankingEntry[];
+  participantsStartedCount: number;
+  participantsCompletedCount: number;
+  connectedCount: number;
 }
 
 export const INITIAL_QUIZ_QUESTIONS: QuizQuestion[] = [

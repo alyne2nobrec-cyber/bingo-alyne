@@ -43,15 +43,13 @@ export const GamesHub: React.FC<GamesHubProps> = ({
   onSwitchPlayer,
 }) => {
   const quizStatusText =
-    quizState.phase === 'waiting'
-      ? `Sala de espera · ${quizState.connectedCount} online`
-      : quizState.phase === 'question_live'
-        ? `Ao vivo · Pergunta ${quizState.currentQuestionIndex + 1}/${quizState.totalQuestions}`
-        : quizState.phase === 'question_revealed'
-          ? `Pergunta ${quizState.currentQuestionIndex + 1}/${quizState.totalQuestions} revelada`
-          : quizState.phase === 'paused'
-            ? 'Quiz pausado'
-            : 'Quiz finalizado · Ver pódio';
+    quizState.status === 'closed'
+      ? 'Quiz encerrado · Ver pódio'
+      : quizState.isCompleted
+        ? `Concluído (${quizState.answeredCount}/${quizState.totalQuestions}) · Ver placar`
+        : quizState.answeredCount > 0
+          ? `Em andamento · ${quizState.answeredCount}/${quizState.totalQuestions} respondidas`
+          : `Aberto · Faça no seu ritmo`;
 
   const photosStatusText = photosState.winnerDeclaration
     ? 'Premiação encerrada · Ver vencedor'
@@ -174,7 +172,7 @@ export const GamesHub: React.FC<GamesHubProps> = ({
                 Quiz: Quem conhece a Alyne de verdade?
               </h2>
               <p className="mt-1.5 text-sm text-[#6E474B] leading-relaxed">
-                Competição ao vivo com perguntas cronometradas na tela de todo mundo e ranking instantâneo.
+                Responda no seu ritmo durante a festa, teste o quanto você conhece a aniversariante e dispute o pódio!
               </p>
             </div>
 
@@ -262,7 +260,7 @@ export const GamesHub: React.FC<GamesHubProps> = ({
 
         {/* Quick Podium Summary if any winners exist */}
         {(bingoState.winners.length > 0 ||
-          quizState.phase === 'finished' ||
+          quizState.status === 'closed' ||
           photosState.winnerDeclaration ||
           correioState.winnerDeclaration) && (
           <section className="bg-[#FFE3EA]/65 border-2 border-[#4A0D12] rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">

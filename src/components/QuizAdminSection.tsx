@@ -2,14 +2,13 @@ import React, { useEffect, useState } from 'react';
 import {
   Check,
   Edit3,
-  Pause,
-  Play,
+  Eye,
+  Lock,
   Plus,
   RotateCcw,
-  SkipForward,
-  Square,
   Trash2,
   Trophy,
+  Unlock,
   Users,
   Zap,
 } from 'lucide-react';
@@ -111,173 +110,48 @@ export const QuizAdminSection: React.FC<QuizAdminSectionProps> = ({
   if (!adminQuizState) {
     return (
       <div className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl p-6 text-center text-sm font-semibold text-[#6E474B]">
-        Carregando painel do Quiz ao vivo...
+        Carregando painel do Quiz...
       </div>
     );
   }
 
-  const currentQ = adminQuizState.questions[adminQuizState.currentQuestionIndex] || null;
-  const phaseLabel =
-    adminQuizState.phase === 'waiting'
-      ? 'Sala de espera'
-      : adminQuizState.phase === 'question_live'
-        ? 'Pergunta ao vivo'
-        : adminQuizState.phase === 'question_revealed'
-          ? 'Resposta revelada'
-          : adminQuizState.phase === 'paused'
-            ? 'Pausado'
-            : 'Competição encerrada';
+  const isOpen = adminQuizState.status === 'open';
 
   return (
     <div className="space-y-6">
-      {/* Live Control & Settings Grid */}
+      {/* Overview + Settings */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Host Live Controller */}
-        <div className="lg:col-span-7 bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-3xl p-5 sm:p-6 retro-shadow-sm space-y-4">
+        <div className="lg:col-span-6 bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-3xl p-5 sm:p-6 retro-shadow-sm space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="text-xs font-bold text-[#6E474B] tabular-nums">
-                Status: <span className="text-[#D62828]">{phaseLabel}</span> · Pergunta{' '}
-                {adminQuizState.currentQuestionIndex + 1} de {adminQuizState.questions.length}
+                Status:{' '}
+                <span className="text-[#D62828]">
+                  {isOpen ? 'Aberto durante o evento' : 'Encerrado · Pódio exibido'}
+                </span>
               </p>
               <h2 className="font-display text-xl font-extrabold text-[#2B1215]">
-                Controle ao Vivo do Quiz
+                Controle do Quiz
               </h2>
             </div>
 
             <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#2B1215] tabular-nums">
               <Users className="w-4 h-4 text-[#D62828]" />
-              <span>{adminQuizState.connectedCount} conectados</span>
+              <span>
+                {adminQuizState.participantsCompletedCount}/{adminQuizState.participantsStartedCount} concluíram
+              </span>
             </div>
           </div>
 
-          {currentQ && (
-            <div className="bg-[#FDF5EA] border border-[#E4A59F] rounded-2xl p-4 space-y-2.5">
-              <p className="font-display font-extrabold text-base text-[#2B1215]">
-                {currentQ.prompt}
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                {currentQ.options.map((opt, idx) => {
-                  const count = adminQuizState.questionStats.countsByOption[idx] ?? 0;
-                  const isCorrect = currentQ.correctIndex === idx;
-                  return (
-                    <div
-                      key={idx}
-                      className={`px-3 py-2 rounded-xl border flex items-center justify-between gap-2 ${
-                        isCorrect
-                          ? 'bg-[#FFE3EA] border-[#D62828] font-bold text-[#2B1215]'
-                          : 'bg-[#FFFDF9] border-[#E4A59F] text-[#6E474B]'
-                      }`}
-                    >
-                      <span className="truncate">
-                        {LETTERS[idx]}. {opt}
-                      </span>
-                      <span className="font-mono font-extrabold tabular-nums shrink-0">
-                        {count}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-              <p className="text-xs font-bold text-[#6E474B] tabular-nums">
-                Total de respostas recebidas nesta pergunta: {adminQuizState.questionStats.totalAnswers}
-              </p>
-            </div>
-          )}
+          <p className="text-sm text-[#6E474B] leading-relaxed">
+            Os convidados entram quando quiserem durante a festa e respondem às{' '}
+            <strong className="text-[#2B1215]">{adminQuizState.totalQuestions} perguntas</strong> no
+            próprio ritmo. Quando quiser consagrar os vencedores, clique em encerrar para travar novas
+            respostas e mostrar o pódio oficial.
+          </p>
 
-          {/* Action Buttons */}
           <div className="flex flex-wrap gap-2.5">
-            {adminQuizState.phase === 'waiting' && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  runAction(async () => {
-                    const res = await controlQuizApi(adminToken, 'start_quiz');
-                    onAdminQuizUpdate(res.adminState);
-                  }, 'Quiz iniciado! Pergunta 1 enviada para todos os celulares.')
-                }
-                className="retro-btn min-h-[46px] px-5 py-2.5 rounded-xl bg-[#D62828] text-white font-display font-extrabold text-sm border-2 border-[#4A0D12] retro-shadow-sm inline-flex items-center gap-2 cursor-pointer"
-              >
-                <Play className="w-4 h-4" />
-                <span>Iniciar Quiz (Pergunta 1)</span>
-              </button>
-            )}
-
-            {adminQuizState.phase === 'question_live' && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  runAction(async () => {
-                    const res = await controlQuizApi(adminToken, 'end_question');
-                    onAdminQuizUpdate(res.adminState);
-                  }, 'Pergunta encerrada e resposta revelada!')
-                }
-                className="retro-btn min-h-[46px] px-5 py-2.5 rounded-xl bg-[#D62828] text-white font-display font-extrabold text-sm border-2 border-[#4A0D12] retro-shadow-sm inline-flex items-center gap-2 cursor-pointer"
-              >
-                <Square className="w-4 h-4" />
-                <span>Encerrar pergunta agora</span>
-              </button>
-            )}
-
-            {(adminQuizState.phase === 'question_revealed' ||
-              adminQuizState.phase === 'waiting') && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  runAction(async () => {
-                    const res = await controlQuizApi(adminToken, 'next_question');
-                    onAdminQuizUpdate(res.adminState);
-                  }, 'Avançado para a próxima pergunta!')
-                }
-                className="retro-btn min-h-[46px] px-5 py-2.5 rounded-xl bg-[#FF9EB5] text-[#2B1215] font-display font-extrabold text-sm border-2 border-[#4A0D12] retro-shadow-sm inline-flex items-center gap-2 cursor-pointer"
-              >
-                <SkipForward className="w-4 h-4" />
-                <span>
-                  {adminQuizState.currentQuestionIndex + 1 >= adminQuizState.questions.length
-                    ? 'Ir para o Pódio Final'
-                    : 'Avançar para próxima'}
-                </span>
-              </button>
-            )}
-
-            {adminQuizState.phase !== 'paused' && adminQuizState.phase !== 'finished' && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  runAction(async () => {
-                    const res = await controlQuizApi(adminToken, 'pause');
-                    onAdminQuizUpdate(res.adminState);
-                  }, 'Quiz pausado.')
-                }
-                className="min-h-[46px] px-4 py-2.5 rounded-xl bg-[#FDF5EA] hover:bg-[#FFE3EA] border-2 border-[#4A0D12] font-bold text-sm text-[#2B1215] inline-flex items-center gap-2 cursor-pointer"
-              >
-                <Pause className="w-4 h-4" />
-                <span>Pausar</span>
-              </button>
-            )}
-
-            {adminQuizState.phase === 'paused' && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  runAction(async () => {
-                    const res = await controlQuizApi(adminToken, 'resume');
-                    onAdminQuizUpdate(res.adminState);
-                  }, 'Quiz retomado!')
-                }
-                className="retro-btn min-h-[46px] px-5 py-2.5 rounded-xl bg-[#D62828] text-white font-display font-extrabold text-sm border-2 border-[#4A0D12] retro-shadow-sm inline-flex items-center gap-2 cursor-pointer"
-              >
-                <Play className="w-4 h-4" />
-                <span>Retomar Quiz</span>
-              </button>
-            )}
-
-            {adminQuizState.phase !== 'finished' && (
+            {isOpen ? (
               <button
                 type="button"
                 disabled={busy}
@@ -285,66 +159,30 @@ export const QuizAdminSection: React.FC<QuizAdminSectionProps> = ({
                   runAction(async () => {
                     const res = await controlQuizApi(adminToken, 'finish');
                     onAdminQuizUpdate(res.adminState);
-                  }, 'Competição encerrada! Pódio exibido para todos.')
+                  }, 'Quiz encerrado! Pódio final exibido para todos os participantes.')
                 }
-                className="min-h-[46px] px-4 py-2.5 rounded-xl bg-[#FFFDF9] hover:bg-[#FFE3EA] border-2 border-[#4A0D12] font-bold text-sm text-[#D62828] inline-flex items-center gap-2 cursor-pointer"
+                className="retro-btn min-h-[46px] px-5 py-2.5 rounded-xl bg-[#D62828] text-white font-display font-extrabold text-sm border-2 border-[#4A0D12] retro-shadow-sm inline-flex items-center gap-2 cursor-pointer"
               >
-                <Trophy className="w-4 h-4" />
-                <span>Encerrar competição</span>
+                <Lock className="w-4 h-4" />
+                <span>Encerrar Quiz e Exibir Pódio</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  runAction(async () => {
+                    const res = await controlQuizApi(adminToken, 'reopen');
+                    onAdminQuizUpdate(res.adminState);
+                  }, 'Quiz reaberto! Convidados podem continuar respondendo.')
+                }
+                className="retro-btn min-h-[46px] px-5 py-2.5 rounded-xl bg-[#FF9EB5] text-[#2B1215] font-display font-extrabold text-sm border-2 border-[#4A0D12] retro-shadow-sm inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Unlock className="w-4 h-4" />
+                <span>Reabrir Quiz</span>
               </button>
             )}
           </div>
-        </div>
-
-        {/* Quiz Settings & Reset */}
-        <div className="lg:col-span-5 bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-3xl p-5 sm:p-6 retro-shadow-sm space-y-4">
-          <h3 className="font-display text-lg font-extrabold text-[#2B1215]">
-            Configurações do Quiz
-          </h3>
-
-          <div className="space-y-2">
-            <p className="text-xs font-bold text-[#6E474B]">Cronômetro por pergunta</p>
-            <div className="grid grid-cols-4 gap-2">
-              {([10, 15, 20, 30] as QuizTimerDuration[]).map((sec) => (
-                <button
-                  key={sec}
-                  type="button"
-                  disabled={busy}
-                  onClick={() =>
-                    runAction(async () => {
-                      await updateQuizSettingsApi(adminToken, { timerSeconds: sec });
-                      onAdminQuizUpdate(await fetchAdminQuizApi(adminToken));
-                    }, `Cronômetro definido para ${sec} segundos.`)
-                  }
-                  className={`min-h-[44px] rounded-xl border-2 font-mono font-extrabold text-sm cursor-pointer ${
-                    adminQuizState.settings.timerSeconds === sec
-                      ? 'bg-[#D62828] text-white border-[#4A0D12]'
-                      : 'bg-[#FDF5EA] text-[#2B1215] border-[#E4A59F]'
-                  }`}
-                >
-                  {sec}s
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#FDF5EA] border border-[#E4A59F] cursor-pointer">
-            <div className="flex items-center gap-2 text-sm font-bold text-[#2B1215]">
-              <Zap className="w-4 h-4 text-[#D62828]" />
-              <span>Bônus de velocidade (até +50 pts)</span>
-            </div>
-            <input
-              type="checkbox"
-              checked={adminQuizState.settings.speedBonusEnabled}
-              onChange={(e) =>
-                runAction(async () => {
-                  await updateQuizSettingsApi(adminToken, { speedBonusEnabled: e.target.checked });
-                  onAdminQuizUpdate(await fetchAdminQuizApi(adminToken));
-                })
-              }
-              className="w-5 h-5 accent-[#D62828]"
-            />
-          </label>
 
           <div className="pt-2 border-t border-[#E4A59F]/60">
             {!confirmReset ? (
@@ -359,7 +197,7 @@ export const QuizAdminSection: React.FC<QuizAdminSectionProps> = ({
             ) : (
               <div className="bg-[#FFE3EA] border border-[#D62828] rounded-xl p-3 space-y-2">
                 <p className="text-xs font-bold text-[#2B1215]">
-                  Isso apaga respostas e placar atual e volta para a sala de espera (as perguntas continuam salvas).
+                  Isso apaga todas as respostas e o placar atual e reabre o Quiz (as perguntas continuam salvas).
                 </p>
                 <div className="flex gap-2">
                   <button
@@ -388,51 +226,134 @@ export const QuizAdminSection: React.FC<QuizAdminSectionProps> = ({
             )}
           </div>
         </div>
-      </div>
 
-      {/* Connected Participants + Ranking */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl p-5 space-y-3">
+        {/* Settings */}
+        <div className="lg:col-span-6 bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-3xl p-5 sm:p-6 retro-shadow-sm space-y-4">
           <h3 className="font-display text-lg font-extrabold text-[#2B1215]">
-            Participantes conectados ({adminQuizState.connectedParticipants.length})
+            Regras do Quiz
           </h3>
-          {adminQuizState.connectedParticipants.length === 0 ? (
-            <p className="text-sm text-[#6E474B]">Nenhum convidado conectado no momento.</p>
-          ) : (
-            <div className="flex flex-wrap gap-2">
-              {adminQuizState.connectedParticipants.map((cp) => (
-                <span
-                  key={cp.id}
-                  className="text-xs font-bold text-[#2B1215] bg-[#FDF5EA] border border-[#E4A59F] rounded-lg px-2.5 py-1"
+
+          <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#FDF5EA] border border-[#E4A59F] cursor-pointer">
+            <div className="flex items-center gap-2 text-sm font-bold text-[#2B1215]">
+              <Eye className="w-4 h-4 text-[#D62828] shrink-0" />
+              <span>Revelar resposta correta após cada pergunta</span>
+            </div>
+            <input
+              type="checkbox"
+              checked={adminQuizState.settings.revealAnswersImmediately}
+              onChange={(e) =>
+                runAction(async () => {
+                  const res = await updateQuizSettingsApi(adminToken, {
+                    revealAnswersImmediately: e.target.checked,
+                  });
+                  onAdminQuizUpdate(res.adminState);
+                })
+              }
+              className="w-5 h-5 accent-[#D62828]"
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#FDF5EA] border border-[#E4A59F] cursor-pointer">
+            <div className="flex items-center gap-2 text-sm font-bold text-[#2B1215]">
+              <Trophy className="w-4 h-4 text-[#D62828] shrink-0" />
+              <span>Mostrar ranking para os convidados durante o evento</span>
+            </div>
+            <input
+              type="checkbox"
+              checked={adminQuizState.settings.showRanking}
+              onChange={(e) =>
+                runAction(async () => {
+                  const res = await updateQuizSettingsApi(adminToken, {
+                    showRanking: e.target.checked,
+                  });
+                  onAdminQuizUpdate(res.adminState);
+                })
+              }
+              className="w-5 h-5 accent-[#D62828]"
+            />
+          </label>
+
+          <div className="space-y-2">
+            <p className="text-xs font-bold text-[#6E474B]">
+              Cronômetro individual por pergunta (opcional)
+            </p>
+            <div className="grid grid-cols-5 gap-2">
+              {([0, 10, 15, 20, 30] as QuizTimerDuration[]).map((sec) => (
+                <button
+                  key={sec}
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    runAction(async () => {
+                      const res = await updateQuizSettingsApi(adminToken, { timerSeconds: sec });
+                      onAdminQuizUpdate(res.adminState);
+                    }, sec === 0 ? 'Cronômetro desativado (ritmo livre).' : `Cronômetro individual definido para ${sec}s.`)
+                  }
+                  className={`min-h-[44px] rounded-xl border-2 font-mono font-extrabold text-xs sm:text-sm cursor-pointer ${
+                    adminQuizState.settings.timerSeconds === sec
+                      ? 'bg-[#D62828] text-white border-[#4A0D12]'
+                      : 'bg-[#FDF5EA] text-[#2B1215] border-[#E4A59F]'
+                  }`}
                 >
-                  {cp.name} ({cp.recoveryCode})
-                </span>
+                  {sec === 0 ? 'Livre' : `${sec}s`}
+                </button>
               ))}
             </div>
+          </div>
+
+          {adminQuizState.settings.timerSeconds > 0 && (
+            <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#FDF5EA] border border-[#E4A59F] cursor-pointer">
+              <div className="flex items-center gap-2 text-sm font-bold text-[#2B1215]">
+                <Zap className="w-4 h-4 text-[#D62828]" />
+                <span>Bônus de velocidade (até +50 pts)</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={adminQuizState.settings.speedBonusEnabled}
+                onChange={(e) =>
+                  runAction(async () => {
+                    const res = await updateQuizSettingsApi(adminToken, {
+                      speedBonusEnabled: e.target.checked,
+                    });
+                    onAdminQuizUpdate(res.adminState);
+                  })
+                }
+                className="w-5 h-5 accent-[#D62828]"
+              />
+            </label>
           )}
         </div>
+      </div>
 
-        <div className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl p-5 space-y-3">
+      {/* Ranking */}
+      <div className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-display text-lg font-extrabold text-[#2B1215]">
             Ranking do Quiz ({adminQuizState.ranking.length})
           </h3>
-          {adminQuizState.ranking.length === 0 ? (
-            <p className="text-sm text-[#6E474B]">Nenhuma pontuação registrada ainda.</p>
-          ) : (
-            <div className="max-h-56 overflow-y-auto divide-y divide-[#E4A59F]/60">
-              {adminQuizState.ranking.map((r) => (
-                <div key={r.participantId} className="py-2 flex items-center justify-between text-sm">
-                  <span className="font-bold text-[#2B1215]">
-                    {r.rank}º {r.name}
-                  </span>
-                  <span className="font-mono font-bold tabular-nums text-[#D62828]">
-                    {r.score} pts · {r.correctCount} acertos
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
+          <span className="text-xs font-bold text-[#6E474B] tabular-nums">
+            {adminQuizState.participantsStartedCount} iniciaram · {adminQuizState.participantsCompletedCount} concluíram
+          </span>
         </div>
+        {adminQuizState.ranking.length === 0 ? (
+          <p className="text-sm text-[#6E474B]">Nenhuma pontuação registrada ainda.</p>
+        ) : (
+          <div className="max-h-64 overflow-y-auto divide-y divide-[#E4A59F]/60">
+            {adminQuizState.ranking.map((r) => (
+              <div key={r.participantId} className="py-2.5 flex items-center justify-between gap-3 text-sm">
+                <span className="font-bold text-[#2B1215] truncate">
+                  {r.rank}º {r.name}{' '}
+                  <span className="text-xs font-semibold text-[#6E474B]">
+                    ({r.answeredCount}/{adminQuizState.totalQuestions})
+                  </span>
+                </span>
+                <span className="font-mono font-bold tabular-nums text-[#D62828] shrink-0">
+                  {r.score} pts · {r.correctCount} acertos
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Questions Bank Editor */}
@@ -506,7 +427,7 @@ export const QuizAdminSection: React.FC<QuizAdminSectionProps> = ({
                       next[idx] = e.target.value;
                       setOptions(next);
                     }}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[#FFFDF9] border-2 border-[#E4A59F] focus:border-[#D62828] focus:outline-none text-sm"
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-[#FFFDF9] border-2 border-[#E4A59F] focus:border-[#D62828] focus:outline-none text-sm"
                   />
                 </div>
               ))}
@@ -514,7 +435,7 @@ export const QuizAdminSection: React.FC<QuizAdminSectionProps> = ({
 
             <div>
               <label className="block text-xs font-bold text-[#2B1215] mb-1">
-                Curiosidade exibida após revelar (opcional)
+                Curiosidade exibida após responder (opcional)
               </label>
               <input
                 type="text"
@@ -522,7 +443,7 @@ export const QuizAdminSection: React.FC<QuizAdminSectionProps> = ({
                 value={funFact}
                 onChange={(e) => setFunFact(e.target.value)}
                 placeholder="Ex: Ela fala dessa história até hoje!"
-                className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[#FFFDF9] border-2 border-[#E4A59F] text-sm"
+                className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-[#FFFDF9] border-2 border-[#E4A59F] text-sm"
               />
             </div>
 
@@ -547,57 +468,50 @@ export const QuizAdminSection: React.FC<QuizAdminSectionProps> = ({
         )}
 
         <div className="divide-y divide-[#E4A59F]/60">
-          {adminQuizState.questions.map((q, idx) => (
-            <div key={q.id} className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="min-w-0 space-y-1">
-                <p className="text-xs font-bold text-[#6E474B] tabular-nums">
-                  Pergunta {idx + 1} · Correta: {LETTERS[q.correctIndex]}
-                  {q.isExample ? ' · Exemplo editável' : ''}
-                  {idx === adminQuizState.currentQuestionIndex ? ' · Atual' : ''}
-                </p>
-                <p className="font-bold text-sm sm:text-base text-[#2B1215]">{q.prompt}</p>
-              </div>
+          {adminQuizState.questions.map((q, idx) => {
+            const stats = adminQuizState.questionStats[q.id];
+            const totalAns = stats?.totalAnswers ?? 0;
+            const correctAns = stats?.correctCount ?? 0;
+            const pct = totalAns > 0 ? Math.round((correctAns / totalAns) * 100) : 0;
+            return (
+              <div key={q.id} className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0 space-y-1">
+                  <p className="text-xs font-bold text-[#6E474B] tabular-nums">
+                    Pergunta {idx + 1} · Correta: {LETTERS[q.correctIndex]}
+                    {q.isExample ? ' · Exemplo editável' : ''}
+                    {totalAns > 0 ? ` · ${totalAns} respostas (${pct}% de acertos)` : ''}
+                  </p>
+                  <p className="font-bold text-sm sm:text-base text-[#2B1215]">{q.prompt}</p>
+                </div>
 
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() =>
-                    runAction(async () => {
-                      const res = await controlQuizApi(adminToken, 'start_question', idx);
-                      onAdminQuizUpdate(res.adminState);
-                    }, `Pergunta ${idx + 1} iniciada ao vivo!`)
-                  }
-                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#FF9EB5] border border-[#4A0D12] text-xs font-extrabold text-[#2B1215] cursor-pointer"
-                >
-                  Lançar agora
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openEditForm(q)}
-                  aria-label="Editar pergunta"
-                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#FDF5EA] border border-[#4A0D12] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Edit3 className="w-3.5 h-3.5" />
-                  <span>Editar</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={busy || adminQuizState.questions.length <= 1}
-                  onClick={() =>
-                    runAction(async () => {
-                      const res = await deleteQuizQuestionApi(adminToken, q.id);
-                      onAdminQuizUpdate(res.adminState);
-                    }, 'Pergunta excluída.')
-                  }
-                  aria-label="Excluir pergunta"
-                  className="min-h-[40px] px-2.5 py-1.5 rounded-xl bg-[#FFFDF9] hover:bg-[#FFE3EA] border border-[#4A0D12] text-xs font-bold text-[#D62828] cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openEditForm(q)}
+                    aria-label="Editar pergunta"
+                    className="min-h-[44px] px-3 py-1.5 rounded-xl bg-[#FDF5EA] border border-[#4A0D12] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Editar</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || adminQuizState.questions.length <= 1}
+                    onClick={() =>
+                      runAction(async () => {
+                        const res = await deleteQuizQuestionApi(adminToken, q.id);
+                        onAdminQuizUpdate(res.adminState);
+                      }, 'Pergunta excluída.')
+                    }
+                    aria-label="Excluir pergunta"
+                    className="min-h-[44px] px-3 py-1.5 rounded-xl bg-[#FFFDF9] hover:bg-[#FFE3EA] border border-[#4A0D12] text-xs font-bold text-[#D62828] cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
     </div>

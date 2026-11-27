@@ -10,6 +10,7 @@ import { isCloudinaryConfigured } from './server/cloudinary';
 import { isServerFirebaseConfigured, serverDb } from './server/firebaseClient';
 import {
   UPLOADS_DIR,
+  advanceParticipantQuiz,
   authorizeCorreioEdit,
   claimLocalBingo,
   controlQuiz,
@@ -35,7 +36,6 @@ import {
   joinLocalParticipant,
   listLocalBingoParticipants,
   lookupLocalParticipantByCode,
-  reconcileQuizTimer,
   rejectLocalBingoClaim,
   removeCorreioMessageByAdmin,
   removePhotoByAdmin,
@@ -43,6 +43,7 @@ import {
   setLocalAdminPin,
   setLocalBingoStatus,
   startLocalNewRound,
+  startParticipantQuiz,
   store,
   submitCorreioMessage,
   submitQuizAnswer,
@@ -203,7 +204,6 @@ interface ClientMeta {
 }
 
 const wsClients = new Set<ClientMeta>();
-let quizRevealTimer: NodeJS.Timeout | null = null;
 
 function getConnectedParticipantIds(): Set<string> {
   const ids = new Set<string>();
@@ -265,22 +265,6 @@ function broadcastBingoUpdate(): void {
       participant: client.participantId ? getLocalBingoParticipant(client.participantId) : null,
       ...(client.isAdmin ? { adminParticipants } : {}),
     });
-  }
-}
-
-function scheduleQuizRevealTimer(): void {
-  if (quizRevealTimer) {
-    clearTimeout(quizRevealTimer);
-    quizRevealTimer = null;
-  }
-  if (store.quiz.phase === 'question_live' && store.quiz.questionEndsAt !== null) {
-    const delay = Math.max(0, store.quiz.questionEndsAt - Date.now()) + 40;
-    quizRevealTimer = setTimeout(() => {
-      quizRevealTimer = null;
-      if (reconcileQuizTimer()) {
-        broadcastQuizUpdate();
-      }
-    }, delay);
   }
 }
 
@@ -502,7 +486,7 @@ app.post('/api/admin/bingo/reset', requireAdmin, (_req, res) => {
 });
 
 /* ============================================================================
- * QUIZ AO VIVO ROUTES
+ * QUIZ ROUTES (INDIVIDUAL / NO SEU RITMO)
  * ============================================================================ */
 
 app.get('/api/quiz/state', (req, res) => {
@@ -510,11 +494,27 @@ app.get('/api/quiz/state', (req, res) => {
   res.json(getPublicQuizState(participantId, getConnectedParticipantIds()));
 });
 
+app.post('/api/quiz/start', (req, res) => {
+  try {
+    const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
+    startParticipantQuiz(participantId);
+    broadcastQuizUpdate();
+    res.json({
+      state: getPublicQuizState(participantId, getConnectedParticipantIds()),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Erro ao iniciar Quiz.';
+    const statusCode = msg.includes('Identifique-se') ? 401 : 400;
+    res.status(statusCode).json({ error: msg });
+  }
+});
+
 app.post('/api/quiz/answer', (req, res) => {
   try {
     const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
+    const questionId = typeof req.body?.questionId === 'string' ? req.body.questionId : '';
     const selectedIndex = Number(req.body?.selectedIndex);
-    const answer = submitQuizAnswer(participantId, selectedIndex);
+    const answer = submitQuizAnswer(participantId, questionId, selectedIndex);
     broadcastQuizUpdate();
     res.json({
       answer,
@@ -522,7 +522,22 @@ app.post('/api/quiz/answer', (req, res) => {
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Erro ao enviar resposta.';
-    const statusCode = msg.includes('já enviou') ? 409 : msg.includes('Identifique-se') ? 401 : 400;
+    const statusCode = msg.includes('já respondeu') ? 409 : msg.includes('Identifique-se') ? 401 : 400;
+    res.status(statusCode).json({ error: msg });
+  }
+});
+
+app.post('/api/quiz/next', (req, res) => {
+  try {
+    const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
+    advanceParticipantQuiz(participantId);
+    broadcastQuizUpdate();
+    res.json({
+      state: getPublicQuizState(participantId, getConnectedParticipantIds()),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Erro ao avançar no Quiz.';
+    const statusCode = msg.includes('Identifique-se') ? 401 : 400;
     res.status(statusCode).json({ error: msg });
   }
 });
@@ -534,12 +549,22 @@ app.get('/api/admin/quiz/state', requireAdmin, (_req, res) => {
 app.put('/api/admin/quiz/settings', requireAdmin, (req, res) => {
   try {
     const settings = updateQuizSettings({
-      timerSeconds: req.body?.timerSeconds !== undefined ? Number(req.body.timerSeconds) as 10 | 15 | 20 | 30 : undefined,
+      status: req.body?.status === 'open' || req.body?.status === 'closed' ? req.body.status : undefined,
+      timerSeconds:
+        req.body?.timerSeconds !== undefined
+          ? (Number(req.body.timerSeconds) as 0 | 10 | 15 | 20 | 30)
+          : undefined,
       speedBonusEnabled:
         typeof req.body?.speedBonusEnabled === 'boolean' ? req.body.speedBonusEnabled : undefined,
+      revealAnswersImmediately:
+        typeof req.body?.revealAnswersImmediately === 'boolean'
+          ? req.body.revealAnswersImmediately
+          : undefined,
+      showRanking:
+        typeof req.body?.showRanking === 'boolean' ? req.body.showRanking : undefined,
     });
     broadcastQuizUpdate();
-    res.json({ settings });
+    res.json({ settings, adminState: getAdminQuizState(getConnectedParticipantIds()) });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erro nas configurações.' });
   }
@@ -592,24 +617,12 @@ app.delete('/api/admin/quiz/questions/:id', requireAdmin, (req, res) => {
 app.post('/api/admin/quiz/control', requireAdmin, (req, res) => {
   try {
     const action = req.body?.action;
-    const allowed = [
-      'start_quiz',
-      'start_question',
-      'end_question',
-      'next_question',
-      'pause',
-      'resume',
-      'finish',
-      'reset',
-    ];
+    const allowed = ['finish', 'reopen', 'reset'];
     if (!allowed.includes(action)) {
       res.status(400).json({ error: 'Ação de controle inválida.' });
       return;
     }
-    const questionIndex =
-      typeof req.body?.questionIndex === 'number' ? req.body.questionIndex : undefined;
-    controlQuiz(action, questionIndex);
-    scheduleQuizRevealTimer();
+    controlQuiz(action);
     broadcastQuizUpdate();
     res.json({ adminState: getAdminQuizState(getConnectedParticipantIds()) });
   } catch (err) {
@@ -1078,8 +1091,6 @@ async function startServer() {
       }
     });
   }
-
-  scheduleQuizRevealTimer();
 
   await hydratePhotosFromFirestore().catch((err) => {
     console.warn('Initial Firestore photo hydration skipped:', err);

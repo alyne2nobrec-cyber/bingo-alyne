@@ -461,7 +461,7 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
             }`}
           >
             <HelpCircle className="w-4 h-4 shrink-0" />
-            <span>Quiz ao Vivo</span>
+            <span>Quiz</span>
           </button>
 
           <button
