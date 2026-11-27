@@ -6,6 +6,52 @@ import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { getApps, initializeApp } from 'firebase/app';
 import { doc, getDoc, getFirestore, serverTimestamp, setDoc } from 'firebase/firestore';
+import { WebSocket, WebSocketServer } from 'ws';
+import {
+  UPLOADS_DIR,
+  authorizeCorreioEdit,
+  claimLocalBingo,
+  controlQuiz,
+  createQuizQuestion,
+  declareCorreioWinner,
+  declarePhotoWinner,
+  deleteQuizQuestion,
+  editCorreioMessage,
+  getAdminCorreioState,
+  getAdminPhotosState,
+  getAdminQuizState,
+  getLocalAdminPin,
+  getLocalBingoParticipant,
+  getLocalPublicGameState,
+  getParticipantById,
+  getPublicCorreioState,
+  getPublicPhotosState,
+  getPublicQuizState,
+  joinLocalParticipant,
+  listLocalBingoParticipants,
+  lookupLocalParticipantByCode,
+  reconcileQuizTimer,
+  rejectLocalBingoClaim,
+  removeCorreioMessageByAdmin,
+  removePhotoByAdmin,
+  resetLocalBingo,
+  setLocalAdminPin,
+  setLocalBingoStatus,
+  startLocalNewRound,
+  store,
+  submitCorreioMessage,
+  submitQuizAnswer,
+  syncParticipantRecord,
+  toggleLocalBingoCell,
+  updateCorreioSettings,
+  updatePhotoSettings,
+  updateQuizQuestion,
+  updateQuizSettings,
+  uploadPhotoEntry,
+  validateLocalBingoWinner,
+  voteOnCorreioMessage,
+  voteOnPhoto,
+} from './server/store';
 
 dotenv.config();
 
@@ -40,14 +86,20 @@ interface AdminPinDoc {
 }
 
 async function getStoredAdminPin(): Promise<AdminPinDoc | null> {
-  if (!db) return null;
-  const snap = await getDoc(doc(db, 'config', 'admin'));
-  if (!snap.exists()) return null;
-  const data = snap.data();
-  if (typeof data.hash === 'string' && typeof data.salt === 'string') {
-    return { hash: data.hash, salt: data.salt };
+  if (db) {
+    try {
+      const snap = await getDoc(doc(db, 'config', 'admin'));
+      if (snap.exists()) {
+        const data = snap.data();
+        if (typeof data.hash === 'string' && typeof data.salt === 'string') {
+          return { hash: data.hash, salt: data.salt };
+        }
+      }
+    } catch {
+      // Fall back to local store if Firestore rules block or offline
+    }
   }
-  return null;
+  return getLocalAdminPin();
 }
 
 async function getAdminAuthStatus(): Promise<{
@@ -141,17 +193,118 @@ function requireAdmin(req: Request, res: Response, next: NextFunction): void {
 }
 
 const app = express();
-app.use(express.json({ limit: '32kb' }));
+app.use('/api/photos/upload', express.json({ limit: '12mb' }));
+app.use(express.json({ limit: '64kb' }));
+
+/* ============================================================================
+ * WEBSOCKET REAL-TIME LAYER (SAME PORT 3000)
+ * ============================================================================ */
+
+interface ClientMeta {
+  ws: WebSocket;
+  participantId: string | null;
+  isAdmin: boolean;
+}
+
+const wsClients = new Set<ClientMeta>();
+let quizRevealTimer: NodeJS.Timeout | null = null;
+
+function getConnectedParticipantIds(): Set<string> {
+  const ids = new Set<string>();
+  for (const client of wsClients) {
+    if (client.participantId && getParticipantById(client.participantId)) {
+      ids.add(client.participantId);
+    }
+  }
+  return ids;
+}
+
+function sendJson(ws: WebSocket, payload: unknown): void {
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(payload));
+  }
+}
+
+function broadcastQuizUpdate(): void {
+  const connectedIds = getConnectedParticipantIds();
+  const adminQuiz = getAdminQuizState(connectedIds);
+  for (const client of wsClients) {
+    sendJson(client.ws, {
+      type: 'quiz:update',
+      data: getPublicQuizState(client.participantId, connectedIds),
+      ...(client.isAdmin ? { adminData: adminQuiz } : {}),
+    });
+  }
+}
+
+function broadcastPhotosUpdate(): void {
+  const adminPhotos = getAdminPhotosState();
+  for (const client of wsClients) {
+    sendJson(client.ws, {
+      type: 'photos:update',
+      data: getPublicPhotosState(client.participantId),
+      ...(client.isAdmin ? { adminData: adminPhotos } : {}),
+    });
+  }
+}
+
+function broadcastCorreioUpdate(): void {
+  const adminCorreio = getAdminCorreioState();
+  for (const client of wsClients) {
+    sendJson(client.ws, {
+      type: 'correio:update',
+      data: getPublicCorreioState(client.participantId),
+      ...(client.isAdmin ? { adminData: adminCorreio } : {}),
+    });
+  }
+}
+
+function broadcastBingoUpdate(): void {
+  const publicBingo = getLocalPublicGameState();
+  const adminParticipants = listLocalBingoParticipants();
+  for (const client of wsClients) {
+    sendJson(client.ws, {
+      type: 'bingo:update',
+      data: publicBingo,
+      participant: client.participantId ? getLocalBingoParticipant(client.participantId) : null,
+      ...(client.isAdmin ? { adminParticipants } : {}),
+    });
+  }
+}
+
+function scheduleQuizRevealTimer(): void {
+  if (quizRevealTimer) {
+    clearTimeout(quizRevealTimer);
+    quizRevealTimer = null;
+  }
+  if (store.quiz.phase === 'question_live' && store.quiz.questionEndsAt !== null) {
+    const delay = Math.max(0, store.quiz.questionEndsAt - Date.now()) + 40;
+    quizRevealTimer = setTimeout(() => {
+      quizRevealTimer = null;
+      if (reconcileQuizTimer()) {
+        broadcastQuizUpdate();
+      }
+    }, delay);
+  }
+}
+
+/* ============================================================================
+ * HEALTH & ADMIN AUTH ROUTES
+ * ============================================================================ */
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, database: 'firebase-firestore' });
+  res.json({
+    ok: true,
+    database: isFirebaseConfigured ? 'firebase-firestore' : 'server-persistent-store',
+    firebaseConfigured: isFirebaseConfigured,
+  });
 });
 
 app.get('/api/admin/auth-status', async (_req, res) => {
   try {
     res.json(await getAdminAuthStatus());
   } catch {
-    res.status(500).json({ error: 'Erro ao consultar configuração do PIN no Firestore.' });
+    res.status(500).json({ error: 'Erro ao consultar configuração do PIN.' });
   }
 });
 
@@ -177,28 +330,26 @@ app.post('/api/admin/claim-pin', async (req, res) => {
       return;
     }
 
-    if (!db) {
-      res.status(503).json({
-        error: 'Configure as variáveis do Firebase (VITE_FIREBASE_*) ou defina ORGANIZER_PIN no ambiente.',
-      });
-      return;
-    }
-
     const salt = crypto.randomBytes(16).toString('hex');
     const hash = crypto.scryptSync(pin, salt, 64).toString('hex');
 
-    await setDoc(doc(db, 'config', 'admin'), {
-      hash,
-      salt,
-      updatedAt: serverTimestamp(),
-    });
+    if (db) {
+      try {
+        await setDoc(doc(db, 'config', 'admin'), {
+          hash,
+          salt,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.warn('Firestore admin PIN save fell back to local store:', err);
+      }
+    }
+    setLocalAdminPin(hash, salt);
 
     res.status(201).json({ token: createAdminToken() });
   } catch (error) {
-    console.error('Failed to claim admin PIN in Firestore:', error);
-    res.status(500).json({
-      error: 'Não foi possível salvar o PIN no Firestore. Verifique as regras de segurança.',
-    });
+    console.error('Failed to claim admin PIN:', error);
+    res.status(500).json({ error: 'Não foi possível salvar o PIN da organização.' });
   }
 });
 
@@ -227,7 +378,584 @@ app.get('/api/admin/verify', requireAdmin, (_req, res) => {
   res.json({ ok: true });
 });
 
+/* ============================================================================
+ * SHARED PARTICIPANTS & SERVER-BACKED BINGO FALLBACK
+ * ============================================================================ */
+
+app.post('/api/participants/sync', (req, res) => {
+  try {
+    const id = typeof req.body?.id === 'string' ? req.body.id : '';
+    const name = typeof req.body?.name === 'string' ? req.body.name : '';
+    const recoveryCode = typeof req.body?.recoveryCode === 'string' ? req.body.recoveryCode : '';
+    const createdAt = typeof req.body?.createdAt === 'string' ? req.body.createdAt : undefined;
+    const synced = syncParticipantRecord({ id, name, recoveryCode, createdAt });
+    broadcastQuizUpdate();
+    res.json({ participant: synced });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Dados inválidos.' });
+  }
+});
+
+app.post('/api/participants/join', (req, res) => {
+  try {
+    const name = typeof req.body?.name === 'string' ? req.body.name : '';
+    const forceNew = Boolean(req.body?.forceNew);
+    const result = joinLocalParticipant(name, forceNew);
+    if (result.participant) {
+      broadcastBingoUpdate();
+      broadcastQuizUpdate();
+    }
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao entrar.' });
+  }
+});
+
+app.post('/api/participants/recover', (req, res) => {
+  try {
+    const code = typeof req.body?.code === 'string' ? req.body.code : '';
+    const participant = lookupLocalParticipantByCode(code);
+    res.json({ participant });
+  } catch (err) {
+    res.status(404).json({ error: err instanceof Error ? err.message : 'Código não encontrado.' });
+  }
+});
+
+app.get('/api/bingo/state', (req, res) => {
+  const participantId = typeof req.query.participantId === 'string' ? req.query.participantId : null;
+  res.json({
+    gameState: getLocalPublicGameState(),
+    participant: participantId ? getLocalBingoParticipant(participantId) : null,
+  });
+});
+
+app.post('/api/bingo/toggle', (req, res) => {
+  try {
+    const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
+    const index = Number(req.body?.index);
+    const participant = toggleLocalBingoCell(participantId, index);
+    broadcastBingoUpdate();
+    res.json({ participant });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao marcar casa.' });
+  }
+});
+
+app.post('/api/bingo/claim', (req, res) => {
+  try {
+    const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
+    const result = claimLocalBingo(participantId);
+    broadcastBingoUpdate();
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao gritar Bingo.' });
+  }
+});
+
+app.get('/api/admin/bingo/participants', requireAdmin, (_req, res) => {
+  res.json({
+    gameState: getLocalPublicGameState(),
+    participants: listLocalBingoParticipants(),
+  });
+});
+
+app.post('/api/admin/bingo/validate', requireAdmin, (req, res) => {
+  try {
+    const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
+    const winner = validateLocalBingoWinner(participantId);
+    broadcastBingoUpdate();
+    res.json({ winner });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao validar.' });
+  }
+});
+
+app.post('/api/admin/bingo/reject', requireAdmin, (req, res) => {
+  try {
+    const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
+    rejectLocalBingoClaim(participantId);
+    broadcastBingoUpdate();
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao rejeitar.' });
+  }
+});
+
+app.post('/api/admin/bingo/status', requireAdmin, (req, res) => {
+  try {
+    const status = req.body?.status === 'closed' ? 'closed' : 'active';
+    setLocalBingoStatus(status);
+    broadcastBingoUpdate();
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao alterar status.' });
+  }
+});
+
+app.post('/api/admin/bingo/new-round', requireAdmin, (_req, res) => {
+  startLocalNewRound();
+  broadcastBingoUpdate();
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/bingo/reset', requireAdmin, (_req, res) => {
+  resetLocalBingo();
+  broadcastBingoUpdate();
+  res.json({ ok: true });
+});
+
+/* ============================================================================
+ * QUIZ AO VIVO ROUTES
+ * ============================================================================ */
+
+app.get('/api/quiz/state', (req, res) => {
+  const participantId = typeof req.query.participantId === 'string' ? req.query.participantId : null;
+  res.json(getPublicQuizState(participantId, getConnectedParticipantIds()));
+});
+
+app.post('/api/quiz/answer', (req, res) => {
+  try {
+    const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
+    const selectedIndex = Number(req.body?.selectedIndex);
+    const answer = submitQuizAnswer(participantId, selectedIndex);
+    broadcastQuizUpdate();
+    res.json({
+      answer,
+      state: getPublicQuizState(participantId, getConnectedParticipantIds()),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Erro ao enviar resposta.';
+    const statusCode = msg.includes('já enviou') ? 409 : msg.includes('Identifique-se') ? 401 : 400;
+    res.status(statusCode).json({ error: msg });
+  }
+});
+
+app.get('/api/admin/quiz/state', requireAdmin, (_req, res) => {
+  res.json(getAdminQuizState(getConnectedParticipantIds()));
+});
+
+app.put('/api/admin/quiz/settings', requireAdmin, (req, res) => {
+  try {
+    const settings = updateQuizSettings({
+      timerSeconds: req.body?.timerSeconds !== undefined ? Number(req.body.timerSeconds) as 10 | 15 | 20 | 30 : undefined,
+      speedBonusEnabled:
+        typeof req.body?.speedBonusEnabled === 'boolean' ? req.body.speedBonusEnabled : undefined,
+    });
+    broadcastQuizUpdate();
+    res.json({ settings });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro nas configurações.' });
+  }
+});
+
+app.post('/api/admin/quiz/questions', requireAdmin, (req, res) => {
+  try {
+    const question = createQuizQuestion({
+      prompt: typeof req.body?.prompt === 'string' ? req.body.prompt : '',
+      options: Array.isArray(req.body?.options)
+        ? (req.body.options as [string, string, string, string])
+        : ['', '', '', ''],
+      correctIndex: Number(req.body?.correctIndex),
+      funFact: typeof req.body?.funFact === 'string' ? req.body.funFact : undefined,
+    });
+    broadcastQuizUpdate();
+    res.status(201).json({ question, adminState: getAdminQuizState(getConnectedParticipantIds()) });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao criar pergunta.' });
+  }
+});
+
+app.put('/api/admin/quiz/questions/:id', requireAdmin, (req, res) => {
+  try {
+    const question = updateQuizQuestion(req.params.id, {
+      prompt: typeof req.body?.prompt === 'string' ? req.body.prompt : '',
+      options: Array.isArray(req.body?.options)
+        ? (req.body.options as [string, string, string, string])
+        : ['', '', '', ''],
+      correctIndex: Number(req.body?.correctIndex),
+      funFact: typeof req.body?.funFact === 'string' ? req.body.funFact : undefined,
+    });
+    broadcastQuizUpdate();
+    res.json({ question, adminState: getAdminQuizState(getConnectedParticipantIds()) });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao editar pergunta.' });
+  }
+});
+
+app.delete('/api/admin/quiz/questions/:id', requireAdmin, (req, res) => {
+  try {
+    deleteQuizQuestion(req.params.id);
+    broadcastQuizUpdate();
+    res.json({ adminState: getAdminQuizState(getConnectedParticipantIds()) });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao excluir pergunta.' });
+  }
+});
+
+app.post('/api/admin/quiz/control', requireAdmin, (req, res) => {
+  try {
+    const action = req.body?.action;
+    const allowed = [
+      'start_quiz',
+      'start_question',
+      'end_question',
+      'next_question',
+      'pause',
+      'resume',
+      'finish',
+      'reset',
+    ];
+    if (!allowed.includes(action)) {
+      res.status(400).json({ error: 'Ação de controle inválida.' });
+      return;
+    }
+    const questionIndex =
+      typeof req.body?.questionIndex === 'number' ? req.body.questionIndex : undefined;
+    controlQuiz(action, questionIndex);
+    scheduleQuizRevealTimer();
+    broadcastQuizUpdate();
+    res.json({ adminState: getAdminQuizState(getConnectedParticipantIds()) });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao controlar Quiz.' });
+  }
+});
+
+/* ============================================================================
+ * CLICK & AWARDS (FOTOS) ROUTES
+ * ============================================================================ */
+
+app.get('/api/photos/state', (req, res) => {
+  const participantId = typeof req.query.participantId === 'string' ? req.query.participantId : null;
+  res.json(getPublicPhotosState(participantId));
+});
+
+app.post('/api/photos/upload', async (req, res) => {
+  try {
+    const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
+    const imageDataBase64 =
+      typeof req.body?.imageDataBase64 === 'string' ? req.body.imageDataBase64 : '';
+    const caption = typeof req.body?.caption === 'string' ? req.body.caption : '';
+
+    const entry = await uploadPhotoEntry({ participantId, imageDataBase64, caption });
+    broadcastPhotosUpdate();
+    res.status(201).json({
+      entry,
+      state: getPublicPhotosState(participantId),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Erro ao enviar foto.';
+    const code = msg.includes('limite') || msg.includes('bloqueado') ? 403 : msg.includes('Identifique-se') ? 401 : 400;
+    res.status(code).json({ error: msg });
+  }
+});
+
+app.post('/api/photos/vote', (req, res) => {
+  try {
+    const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
+    const photoId = typeof req.body?.photoId === 'string' ? req.body.photoId : '';
+    const score = Number(req.body?.score);
+    voteOnPhoto(participantId, photoId, score);
+    broadcastPhotosUpdate();
+    res.json({ state: getPublicPhotosState(participantId) });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Erro ao registrar voto.';
+    const code = msg.includes('própria foto')
+      ? 403
+      : msg.includes('já votou')
+        ? 409
+        : msg.includes('Identifique-se')
+          ? 401
+          : 400;
+    res.status(code).json({ error: msg });
+  }
+});
+
+app.get('/api/photos/image/:filename', (req, res) => {
+  const filename = req.params.filename;
+  if (!/^[a-zA-Z0-9_-]+\.(jpg|png|webp)$/.test(filename)) {
+    res.status(400).send('Invalid filename');
+    return;
+  }
+  const resolved = path.resolve(UPLOADS_DIR, filename);
+  if (!resolved.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(resolved)) {
+    res.status(404).send('Image not found');
+    return;
+  }
+  const ext = path.extname(filename).toLowerCase();
+  const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+  res.setHeader('Content-Type', mime);
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.sendFile(resolved);
+});
+
+app.get('/api/admin/photos/state', requireAdmin, (_req, res) => {
+  res.json(getAdminPhotosState());
+});
+
+app.put('/api/admin/photos/settings', requireAdmin, (req, res) => {
+  try {
+    updatePhotoSettings(req.body || {});
+    broadcastPhotosUpdate();
+    res.json({ adminState: getAdminPhotosState() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro nas configurações.' });
+  }
+});
+
+app.delete('/api/admin/photos/:id', requireAdmin, async (req, res) => {
+  try {
+    await removePhotoByAdmin(req.params.id);
+    broadcastPhotosUpdate();
+    res.json({ adminState: getAdminPhotosState() });
+  } catch (err) {
+    res.status(404).json({ error: err instanceof Error ? err.message : 'Foto não encontrada.' });
+  }
+});
+
+app.post('/api/admin/photos/declare-winner', requireAdmin, (req, res) => {
+  try {
+    const rule = req.body?.tieBreakerRule || 'none';
+    const manualIds = Array.isArray(req.body?.manualParticipantIds)
+      ? req.body.manualParticipantIds.filter((x: unknown): x is string => typeof x === 'string')
+      : undefined;
+    const declaration = declarePhotoWinner(rule, manualIds);
+    broadcastPhotosUpdate();
+    res.json({ declaration, adminState: getAdminPhotosState() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao declarar vencedor.' });
+  }
+});
+
+app.get('/api/admin/photos/export', requireAdmin, (_req, res) => {
+  const adminState = getAdminPhotosState();
+  res.json({
+    exportedAt: new Date().toISOString(),
+    competition: 'Click & Awards',
+    settings: adminState.settings,
+    ranking: adminState.ranking,
+    winnerDeclaration: adminState.winnerDeclaration,
+  });
+});
+
+/* ============================================================================
+ * CORREIO ELEGANTE DO CAOS ROUTES
+ * ============================================================================ */
+
+app.get('/api/correio/state', (req, res) => {
+  const participantId = typeof req.query.participantId === 'string' ? req.query.participantId : null;
+  res.json(getPublicCorreioState(participantId));
+});
+
+app.post('/api/correio/message', (req, res) => {
+  try {
+    const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
+    const content = typeof req.body?.content === 'string' ? req.body.content : '';
+    const message = submitCorreioMessage(participantId, content);
+    broadcastCorreioUpdate();
+    res.status(201).json({
+      message,
+      state: getPublicCorreioState(participantId),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Erro ao enviar mensagem.';
+    const code = msg.includes('já enviou')
+      ? 409
+      : msg.includes('bloqueado')
+        ? 403
+        : msg.includes('Identifique-se')
+          ? 401
+          : 400;
+    res.status(code).json({ error: msg });
+  }
+});
+
+app.put('/api/correio/message', (req, res) => {
+  try {
+    const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
+    const content = typeof req.body?.content === 'string' ? req.body.content : '';
+    const message = editCorreioMessage(participantId, content);
+    broadcastCorreioUpdate();
+    res.json({
+      message,
+      state: getPublicCorreioState(participantId),
+    });
+  } catch (err) {
+    res.status(403).json({ error: err instanceof Error ? err.message : 'Erro ao editar mensagem.' });
+  }
+});
+
+app.post('/api/correio/vote', (req, res) => {
+  try {
+    const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
+    const messageId = typeof req.body?.messageId === 'string' ? req.body.messageId : '';
+    const score = Number(req.body?.score);
+    voteOnCorreioMessage(participantId, messageId, score);
+    broadcastCorreioUpdate();
+    res.json({ state: getPublicCorreioState(participantId) });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Erro ao registrar avaliação.';
+    const code = msg.includes('própria mensagem')
+      ? 403
+      : msg.includes('já avaliou')
+        ? 409
+        : msg.includes('Identifique-se')
+          ? 401
+          : 400;
+    res.status(code).json({ error: msg });
+  }
+});
+
+app.get('/api/admin/correio/state', requireAdmin, (_req, res) => {
+  res.json(getAdminCorreioState());
+});
+
+app.put('/api/admin/correio/settings', requireAdmin, (req, res) => {
+  try {
+    updateCorreioSettings(req.body || {});
+    broadcastCorreioUpdate();
+    res.json({ adminState: getAdminCorreioState() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro nas configurações.' });
+  }
+});
+
+app.post('/api/admin/correio/authorize-edit', requireAdmin, (req, res) => {
+  try {
+    const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
+    const allow = Boolean(req.body?.allow);
+    authorizeCorreioEdit(participantId, allow);
+    broadcastCorreioUpdate();
+    res.json({ adminState: getAdminCorreioState() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao autorizar edição.' });
+  }
+});
+
+app.delete('/api/admin/correio/:id', requireAdmin, (req, res) => {
+  try {
+    removeCorreioMessageByAdmin(req.params.id);
+    broadcastCorreioUpdate();
+    res.json({ adminState: getAdminCorreioState() });
+  } catch (err) {
+    res.status(404).json({ error: err instanceof Error ? err.message : 'Mensagem não encontrada.' });
+  }
+});
+
+app.post('/api/admin/correio/declare-winner', requireAdmin, (req, res) => {
+  try {
+    const rule = req.body?.tieBreakerRule || 'none';
+    const manualIds = Array.isArray(req.body?.manualParticipantIds)
+      ? req.body.manualParticipantIds.filter((x: unknown): x is string => typeof x === 'string')
+      : undefined;
+    const declaration = declareCorreioWinner(rule, manualIds);
+    broadcastCorreioUpdate();
+    res.json({ declaration, adminState: getAdminCorreioState() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao declarar vencedor.' });
+  }
+});
+
+app.get('/api/admin/correio/export', requireAdmin, (_req, res) => {
+  const adminState = getAdminCorreioState();
+  res.json({
+    exportedAt: new Date().toISOString(),
+    competition: 'Correio Elegante do Caos',
+    settings: adminState.settings,
+    ranking: adminState.ranking,
+    winnerDeclaration: adminState.winnerDeclaration,
+  });
+});
+
+/* ============================================================================
+ * HTTP + WEBSOCKET SERVER BOOTSTRAP
+ * ============================================================================ */
+
 const server = http.createServer(app);
+const wss = new WebSocketServer({ noServer: true });
+
+server.on('upgrade', (req, socket, head) => {
+  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  if (url.pathname !== '/ws') {
+    socket.destroy();
+    return;
+  }
+
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    const participantId = url.searchParams.get('p') || null;
+    const adminToken = url.searchParams.get('adminToken') || '';
+    const isAdmin = adminToken ? verifyAdminToken(adminToken) : false;
+
+    const meta: ClientMeta = { ws, participantId, isAdmin };
+    wsClients.add(meta);
+
+    // Send full initial state snapshot
+    const connectedIds = getConnectedParticipantIds();
+    sendJson(ws, {
+      type: 'state:init',
+      quiz: getPublicQuizState(participantId, connectedIds),
+      photos: getPublicPhotosState(participantId),
+      correio: getPublicCorreioState(participantId),
+      bingo: {
+        gameState: getLocalPublicGameState(),
+        participant: participantId ? getLocalBingoParticipant(participantId) : null,
+      },
+      ...(isAdmin
+        ? {
+            adminQuiz: getAdminQuizState(connectedIds),
+            adminPhotos: getAdminPhotosState(),
+            adminCorreio: getAdminCorreioState(),
+            adminBingoParticipants: listLocalBingoParticipants(),
+          }
+        : {}),
+    });
+
+    broadcastQuizUpdate();
+
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString('utf8')) as {
+          type?: string;
+          participantId?: string | null;
+          adminToken?: string | null;
+        };
+        if (msg.type === 'identity:update') {
+          meta.participantId = typeof msg.participantId === 'string' ? msg.participantId : null;
+          meta.isAdmin =
+            typeof msg.adminToken === 'string' && msg.adminToken.length > 0
+              ? verifyAdminToken(msg.adminToken)
+              : false;
+          const nextConnected = getConnectedParticipantIds();
+          sendJson(ws, {
+            type: 'state:init',
+            quiz: getPublicQuizState(meta.participantId, nextConnected),
+            photos: getPublicPhotosState(meta.participantId),
+            correio: getPublicCorreioState(meta.participantId),
+            bingo: {
+              gameState: getLocalPublicGameState(),
+              participant: meta.participantId ? getLocalBingoParticipant(meta.participantId) : null,
+            },
+            ...(meta.isAdmin
+              ? {
+                  adminQuiz: getAdminQuizState(nextConnected),
+                  adminPhotos: getAdminPhotosState(),
+                  adminCorreio: getAdminCorreioState(),
+                  adminBingoParticipants: listLocalBingoParticipants(),
+                }
+              : {}),
+          });
+          broadcastQuizUpdate();
+        }
+      } catch {
+        // Ignore malformed WS packets
+      }
+    });
+
+    ws.on('close', () => {
+      wsClients.delete(meta);
+      broadcastQuizUpdate();
+    });
+  });
+});
 
 async function startServer() {
   if (!IS_PROD) {
@@ -250,8 +978,10 @@ async function startServer() {
     });
   }
 
+  scheduleQuizRevealTimer();
+
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Bingo da Alyne server listening on http://0.0.0.0:${PORT}`);
+    console.log(`Alyne Games server listening on http://0.0.0.0:${PORT}`);
   });
 }
 

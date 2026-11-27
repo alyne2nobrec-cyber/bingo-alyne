@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { testFirestoreConnection } from './firebase';
+import { isFirebaseConfigured, testFirestoreConnection } from './firebase';
 import {
   claimParticipantBingo,
   subscribeGameAndWinners,
   subscribeParticipant,
   toggleParticipantCell,
 } from './services/bingoFirestore';
+import {
+  claimBingoLocalApi,
+  syncParticipantWithServer,
+  toggleBingoCellLocalApi,
+  useAlyneRealtime,
+} from './services/gamesApi';
 import {
   FREE_CELL_INDEX,
   countMarkedNonFree,
@@ -16,13 +22,18 @@ import {
   type WinnerRecord,
   type WinningLine,
 } from './shared/bingo';
+import type { GameModuleId } from './shared/games';
+import { CorreioView } from './components/CorreioView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FirestoreSetupBanner } from './components/FirestoreSetupBanner';
 import { GameView } from './components/GameView';
+import { GamesHub } from './components/GamesHub';
 import { JoinScreen } from './components/JoinScreen';
 import { OrganizerPanel } from './components/OrganizerPanel';
+import { PhotoCompetitionView } from './components/PhotoCompetitionView';
 import { PossibleChampionModal } from './components/PossibleChampionModal';
 import { QrCodeModal } from './components/QrCodeModal';
+import { QuizView } from './components/QuizView';
 import { WinnerCelebrationModal } from './components/WinnerCelebrationModal';
 import { playTapSound } from './utils/sound';
 
@@ -37,17 +48,28 @@ const INITIAL_GAME_STATE: PublicGameState = {
   latestWinner: null,
 };
 
-function getInitialRouteState(): { participantId: string | null; isAdmin: boolean } {
+function getInitialRouteState(): {
+  participantId: string | null;
+  isAdmin: boolean;
+  initialGame: GameModuleId;
+} {
   if (typeof window === 'undefined') {
-    return { participantId: null, isAdmin: false };
+    return { participantId: null, isAdmin: false, initialGame: 'hub' };
   }
   const url = new URL(window.location.href);
   const isAdmin = url.pathname === '/admin' || url.searchParams.get('admin') === '1';
   const urlPid = url.searchParams.get('p');
   const storedPid = window.localStorage.getItem(PARTICIPANT_STORAGE_KEY);
+  const gameParam = url.searchParams.get('game');
+  const validGames: GameModuleId[] = ['hub', 'bingo', 'quiz', 'photos', 'correio'];
+  const initialGame: GameModuleId =
+    gameParam && validGames.includes(gameParam as GameModuleId)
+      ? (gameParam as GameModuleId)
+      : 'hub';
   return {
     participantId: urlPid || storedPid || null,
     isAdmin,
+    initialGame,
   };
 }
 
@@ -55,13 +77,17 @@ export default function App() {
   const initial = getInitialRouteState();
 
   const [participantId, setParticipantId] = useState<string | null>(initial.participantId);
-  const [participant, setParticipant] = useState<Participant | null>(null);
-  const [gameState, setGameState] = useState<PublicGameState>(INITIAL_GAME_STATE);
-  const [bootstrapping, setBootstrapping] = useState<boolean>(Boolean(initial.participantId));
+  const [firestoreParticipant, setFirestoreParticipant] = useState<Participant | null>(null);
+  const [firestoreGameState, setFirestoreGameState] =
+    useState<PublicGameState>(INITIAL_GAME_STATE);
+  const [firestoreBootstrapping, setFirestoreBootstrapping] = useState<boolean>(
+    Boolean(initial.participantId) && isFirebaseConfigured,
+  );
 
   const [viewMode, setViewMode] = useState<'guest' | 'admin'>(
     initial.isAdmin ? 'admin' : 'guest',
   );
+  const [activeGame, setActiveGame] = useState<GameModuleId>(initial.initialGame);
   const [adminToken, setAdminToken] = useState<string | null>(null);
 
   const [showQrModal, setShowQrModal] = useState(false);
@@ -73,6 +99,28 @@ export default function App() {
   const [firestoreNeedsRules, setFirestoreNeedsRules] = useState(false);
 
   const seenWinnerIdsRef = useRef<Set<string> | null>(null);
+  const syncedParticipantKeyRef = useRef<string>('');
+  const prevLocalParticipantRef = useRef<Participant | null>(null);
+
+  const {
+    quizState,
+    setQuizState,
+    adminQuizState,
+    setAdminQuizState,
+    photosState,
+    setPhotosState,
+    adminPhotosState,
+    setAdminPhotosState,
+    correioState,
+    setCorreioState,
+    adminCorreioState,
+    setAdminCorreioState,
+    localBingo,
+    setLocalBingo,
+    clockOffsetMs,
+    initialSyncDone,
+    refreshHttpFallback,
+  } = useAlyneRealtime(participantId, adminToken, !isFirebaseConfigured);
 
   const persistParticipantId = useCallback((id: string | null) => {
     setParticipantId(id);
@@ -89,22 +137,16 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!isFirebaseConfigured) return;
     testFirestoreConnection();
   }, []);
 
   useEffect(() => {
+    if (!isFirebaseConfigured) return;
     const unsub = subscribeGameAndWinners(
       (nextState) => {
         setFirestoreNeedsRules(false);
-        setGameState(nextState);
-        if (seenWinnerIdsRef.current === null) {
-          seenWinnerIdsRef.current = new Set(nextState.winners.map((w) => w.id));
-        } else if (nextState.latestWinner && !seenWinnerIdsRef.current.has(nextState.latestWinner.id)) {
-          seenWinnerIdsRef.current.add(nextState.latestWinner.id);
-          setShowClaimModal(false);
-          setCelebratingWinner(nextState.latestWinner);
-          setShowWinnersModal(true);
-        }
+        setFirestoreGameState(nextState);
       },
       (err) => {
         if (
@@ -123,17 +165,18 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!isFirebaseConfigured) return;
     if (!participantId) {
-      setParticipant(null);
-      setBootstrapping(false);
+      setFirestoreParticipant(null);
+      setFirestoreBootstrapping(false);
       return;
     }
 
-    setBootstrapping(true);
+    setFirestoreBootstrapping(true);
     const unsub = subscribeParticipant(
       participantId,
       (nextParticipant) => {
-        setParticipant((prev) => {
+        setFirestoreParticipant((prev) => {
           if (prev && prev.roundNumber !== nextParticipant.roundNumber) {
             setShowClaimModal(false);
             setShowWinnersModal(false);
@@ -143,16 +186,16 @@ export default function App() {
           }
           return nextParticipant;
         });
-        setBootstrapping(false);
+        setFirestoreBootstrapping(false);
       },
       () => {
         persistParticipantId(null);
-        setParticipant(null);
+        setFirestoreParticipant(null);
         setShowClaimModal(false);
-        setBootstrapping(false);
+        setFirestoreBootstrapping(false);
       },
       (err) => {
-        setBootstrapping(false);
+        setFirestoreBootstrapping(false);
         if (
           err.message.includes('permission') ||
           err.message.includes('PERMISSION_DENIED') ||
@@ -168,6 +211,74 @@ export default function App() {
 
     return () => unsub();
   }, [participantId, persistParticipantId]);
+
+  const effectiveGameState = isFirebaseConfigured ? firestoreGameState : localBingo.gameState;
+  const effectiveParticipant = isFirebaseConfigured
+    ? firestoreParticipant
+    : localBingo.participant;
+
+  // Clear stale localStorage participantId if server fallback has no matching participant
+  useEffect(() => {
+    if (isFirebaseConfigured) return;
+    if (initialSyncDone && participantId && !localBingo.participant) {
+      persistParticipantId(null);
+      setShowClaimModal(false);
+    }
+  }, [initialSyncDone, participantId, localBingo.participant, persistParticipantId]);
+
+  // Sync Firestore participant identity to backend so Quiz, Photos & Correio recognize them
+  useEffect(() => {
+    if (!isFirebaseConfigured || !firestoreParticipant) return;
+    const syncKey = `${firestoreParticipant.id}:${firestoreParticipant.name}:${firestoreParticipant.recoveryCode}`;
+    if (syncedParticipantKeyRef.current === syncKey) return;
+    syncedParticipantKeyRef.current = syncKey;
+    syncParticipantWithServer({
+      id: firestoreParticipant.id,
+      name: firestoreParticipant.name,
+      recoveryCode: firestoreParticipant.recoveryCode,
+      createdAt: firestoreParticipant.createdAt,
+    })
+      .then(() => {
+        refreshHttpFallback();
+      })
+      .catch(() => {});
+  }, [firestoreParticipant, refreshHttpFallback]);
+
+  // Handle Bingo winner celebrations in both Firestore and server-backed modes
+  useEffect(() => {
+    if (seenWinnerIdsRef.current === null) {
+      if (isFirebaseConfigured || initialSyncDone) {
+        seenWinnerIdsRef.current = new Set(effectiveGameState.winners.map((w) => w.id));
+      }
+      return;
+    }
+    if (
+      effectiveGameState.latestWinner &&
+      !seenWinnerIdsRef.current.has(effectiveGameState.latestWinner.id)
+    ) {
+      seenWinnerIdsRef.current.add(effectiveGameState.latestWinner.id);
+      setShowClaimModal(false);
+      setCelebratingWinner(effectiveGameState.latestWinner);
+      setShowWinnersModal(true);
+    }
+  }, [effectiveGameState, initialSyncDone]);
+
+  // Mirror round-change and claim-rejection modal cleanup for local server Bingo
+  useEffect(() => {
+    if (isFirebaseConfigured) return;
+    const prev = prevLocalParticipantRef.current;
+    const next = localBingo.participant;
+    if (prev && next) {
+      if (prev.roundNumber !== next.roundNumber) {
+        setShowClaimModal(false);
+        setShowWinnersModal(false);
+      }
+      if (prev.claimStatus === 'pending' && next.claimStatus === 'rejected') {
+        setShowClaimModal(false);
+      }
+    }
+    prevLocalParticipantRef.current = next;
+  }, [localBingo.participant]);
 
   function openAdminView() {
     setViewMode('admin');
@@ -191,14 +302,18 @@ export default function App() {
   }
 
   function handleJoinSuccess(newId: string) {
+    setActiveGame('hub');
     persistParticipantId(newId);
+    refreshHttpFallback();
   }
 
   async function handleToggleCell(index: number) {
-    if (!participant || index === FREE_CELL_INDEX || gameState.status === 'closed') return;
+    if (!effectiveParticipant || index === FREE_CELL_INDEX || effectiveGameState.status === 'closed') {
+      return;
+    }
 
-    const prevParticipant = participant;
-    const nextSet = new Set(participant.marked);
+    const prevParticipant = effectiveParticipant;
+    const nextSet = new Set(effectiveParticipant.marked);
     const willMark = !nextSet.has(index);
     if (willMark) {
       nextSet.add(index);
@@ -208,47 +323,76 @@ export default function App() {
     playTapSound(willMark);
 
     const nextMarked = normalizeMarked(Array.from(nextSet));
-    setParticipant({
-      ...participant,
+    const optimisticParticipant: Participant = {
+      ...effectiveParticipant,
       marked: nextMarked,
       markedCount: countMarkedNonFree(nextMarked),
-      claimStatus: participant.claimStatus === 'rejected' ? 'none' : participant.claimStatus,
-    });
+      claimStatus:
+        effectiveParticipant.claimStatus === 'rejected'
+          ? 'none'
+          : effectiveParticipant.claimStatus,
+    };
 
-    try {
-      await toggleParticipantCell(prevParticipant, index, gameState.status);
-    } catch (err) {
-      setParticipant(prevParticipant);
-      const msg = err instanceof Error ? err.message : '';
-      setToastError(msg || 'Sem conexão com o Firebase Firestore. Tente novamente.');
+    if (isFirebaseConfigured) {
+      setFirestoreParticipant(optimisticParticipant);
+      try {
+        await toggleParticipantCell(prevParticipant, index, effectiveGameState.status);
+      } catch (err) {
+        setFirestoreParticipant(prevParticipant);
+        const msg = err instanceof Error ? err.message : '';
+        setToastError(msg || 'Sem conexão com o Firebase Firestore. Tente novamente.');
+      }
+    } else {
+      setLocalBingo((prev) => ({ ...prev, participant: optimisticParticipant }));
+      try {
+        const saved = await toggleBingoCellLocalApi(prevParticipant.id, index);
+        setLocalBingo((prev) => ({ ...prev, participant: saved }));
+      } catch (err) {
+        setLocalBingo((prev) => ({ ...prev, participant: prevParticipant }));
+        const msg = err instanceof Error ? err.message : '';
+        setToastError(msg || 'Sem conexão com o servidor. Tente novamente.');
+      }
     }
   }
 
   async function handleShoutBingo() {
-    if (!participant) return;
+    if (!effectiveParticipant) return;
     setToastError(null);
     try {
-      const lines = await claimParticipantBingo(participant, gameState.status);
-      setClaimWinningLines(lines);
-      setShowClaimModal(true);
+      if (isFirebaseConfigured) {
+        const lines = await claimParticipantBingo(effectiveParticipant, effectiveGameState.status);
+        setClaimWinningLines(lines);
+        setShowClaimModal(true);
+      } else {
+        const res = await claimBingoLocalApi(effectiveParticipant.id);
+        setLocalBingo((prev) => ({ ...prev, participant: res.participant }));
+        setClaimWinningLines(res.winningLines);
+        setShowClaimModal(true);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
-      setToastError(msg || 'Erro ao enviar seu Bingo para o Firestore!');
+      setToastError(msg || 'Erro ao enviar seu Bingo!');
     }
   }
 
   function handleSwitchPlayer() {
-    setParticipant(null);
+    setFirestoreParticipant(null);
+    setLocalBingo((prev) => ({ ...prev, participant: null }));
     persistParticipantId(null);
     setShowClaimModal(false);
+    setActiveGame('hub');
   }
+
+  const bootstrapping = isFirebaseConfigured
+    ? firestoreBootstrapping
+    : Boolean(participantId) && !initialSyncDone;
 
   if (bootstrapping) {
     return (
       <div className="min-h-[100dvh] flex items-center justify-center p-6">
         <div className="text-center space-y-2">
-          <p className="font-display text-2xl font-extrabold text-[#D62828]">BINGO DA ALYNE</p>
-          <p className="text-sm font-semibold text-[#6E474B]">Carregando cartela...</p>
+          <p className="font-display text-2xl font-extrabold text-[#D62828]">ALYNE GAMES</p>
+          <p className="text-sm font-semibold text-[#6E474B]">Carregando sua sessão...</p>
         </div>
       </div>
     );
@@ -256,50 +400,98 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      {firestoreNeedsRules && (
+      {isFirebaseConfigured && firestoreNeedsRules && (
         <FirestoreSetupBanner onRetry={() => window.location.reload()} />
       )}
       {viewMode === 'admin' ? (
         <OrganizerPanel
-          gameState={gameState}
+          gameState={effectiveGameState}
+          localBingoParticipants={localBingo.adminParticipants}
+          adminQuizState={adminQuizState}
+          onAdminQuizUpdate={setAdminQuizState}
+          adminPhotosState={adminPhotosState}
+          onAdminPhotosUpdate={setAdminPhotosState}
+          adminCorreioState={adminCorreioState}
+          onAdminCorreioUpdate={setAdminCorreioState}
           adminToken={adminToken}
           onAdminTokenChange={setAdminToken}
           onBackToGame={closeAdminView}
         />
-      ) : participant ? (
-        <GameView
-          participant={participant}
-          gameState={gameState}
-          onToggleCell={handleToggleCell}
-          onShoutBingo={handleShoutBingo}
-          onReopenClaimScreen={() => {
-            setClaimWinningLines(findWinningLines(participant.marked));
-            setShowClaimModal(true);
-          }}
-          onOpenAdmin={openAdminView}
-          onOpenQr={() => setShowQrModal(true)}
-          onOpenWinners={() => {
-            setCelebratingWinner(gameState.latestWinner);
-            setShowWinnersModal(true);
-          }}
-          onSwitchPlayer={handleSwitchPlayer}
-        />
-      ) : (
+      ) : !effectiveParticipant ? (
         <JoinScreen
-          gameState={gameState}
+          gameState={effectiveGameState}
           onJoinSuccess={handleJoinSuccess}
           onOpenAdmin={openAdminView}
           onOpenQr={() => setShowQrModal(true)}
           onOpenWinners={() => {
-            setCelebratingWinner(gameState.latestWinner);
+            setCelebratingWinner(effectiveGameState.latestWinner);
             setShowWinnersModal(true);
           }}
         />
+      ) : activeGame === 'hub' ? (
+        <GamesHub
+          participant={effectiveParticipant}
+          bingoState={effectiveGameState}
+          quizState={quizState}
+          photosState={photosState}
+          correioState={correioState}
+          onSelectGame={setActiveGame}
+          onOpenAdmin={openAdminView}
+          onOpenQr={() => setShowQrModal(true)}
+          onSwitchPlayer={handleSwitchPlayer}
+        />
+      ) : activeGame === 'bingo' ? (
+        <GameView
+          participant={effectiveParticipant}
+          gameState={effectiveGameState}
+          onToggleCell={handleToggleCell}
+          onShoutBingo={handleShoutBingo}
+          onReopenClaimScreen={() => {
+            setClaimWinningLines(findWinningLines(effectiveParticipant.marked));
+            setShowClaimModal(true);
+          }}
+          onBackToHub={() => setActiveGame('hub')}
+          onOpenAdmin={openAdminView}
+          onOpenQr={() => setShowQrModal(true)}
+          onOpenWinners={() => {
+            setCelebratingWinner(effectiveGameState.latestWinner);
+            setShowWinnersModal(true);
+          }}
+          onSwitchPlayer={handleSwitchPlayer}
+        />
+      ) : activeGame === 'quiz' ? (
+        <QuizView
+          participant={effectiveParticipant}
+          quizState={quizState}
+          clockOffsetMs={clockOffsetMs}
+          onQuizStateUpdate={setQuizState}
+          onBackToHub={() => setActiveGame('hub')}
+          onOpenAdmin={openAdminView}
+          onOpenQr={() => setShowQrModal(true)}
+        />
+      ) : activeGame === 'photos' ? (
+        <PhotoCompetitionView
+          participant={effectiveParticipant}
+          photosState={photosState}
+          onPhotosStateUpdate={setPhotosState}
+          onBackToHub={() => setActiveGame('hub')}
+          onOpenAdmin={openAdminView}
+          onOpenQr={() => setShowQrModal(true)}
+        />
+      ) : (
+        <CorreioView
+          participant={effectiveParticipant}
+          correioState={correioState}
+          onCorreioStateUpdate={setCorreioState}
+          onBackToHub={() => setActiveGame('hub')}
+          onOpenAdmin={openAdminView}
+          onOpenQr={() => setShowQrModal(true)}
+        />
       )}
 
-      {showClaimModal && participant && (
+      {showClaimModal && effectiveParticipant && activeGame === 'bingo' && (
         <PossibleChampionModal
-          participant={participant}
+          participant={effectiveParticipant}
           winningLines={claimWinningLines}
           onCloseToCard={() => setShowClaimModal(false)}
         />
@@ -307,8 +499,8 @@ export default function App() {
 
       {showWinnersModal && (
         <WinnerCelebrationModal
-          winner={celebratingWinner || gameState.latestWinner}
-          winners={gameState.winners}
+          winner={celebratingWinner || effectiveGameState.latestWinner}
+          winners={effectiveGameState.winners}
           onClose={() => setShowWinnersModal(false)}
         />
       )}

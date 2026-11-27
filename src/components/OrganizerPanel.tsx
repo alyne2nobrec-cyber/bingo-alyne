@@ -3,11 +3,14 @@ import QRCode from 'qrcode';
 import {
   ArrowLeft,
   Award,
+  Camera,
   Check,
   Copy,
   Download,
   Eye,
+  HelpCircle,
   Lock,
+  Mail,
   Power,
   QrCode,
   RefreshCw,
@@ -18,6 +21,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { isFirebaseConfigured } from '../firebase';
 import {
   rejectClaimInFirestore,
   resetAllGameInFirestore,
@@ -26,26 +30,52 @@ import {
   subscribeAdminParticipants,
   validateWinnerInFirestore,
 } from '../services/bingoFirestore';
+import { adminBingoActionLocalApi } from '../services/gamesApi';
 import {
   MARKABLE_CELLS_COUNT,
   findWinningLines,
   type Participant,
   type PublicGameState,
 } from '../shared/bingo';
+import type { AdminCorreioState, AdminPhotosState, AdminQuizState } from '../shared/games';
 import { BingoCardGrid } from './BingoCardGrid';
+import { CorreioAdminSection } from './CorreioAdminSection';
+import { PhotosAdminSection } from './PhotosAdminSection';
+import { QuizAdminSection } from './QuizAdminSection';
 import { RetroBrandMark } from './RetroBrandMark';
 
 interface OrganizerPanelProps {
   gameState: PublicGameState;
+  localBingoParticipants?: Participant[];
+  adminQuizState: AdminQuizState | null;
+  onAdminQuizUpdate: (next: AdminQuizState) => void;
+  adminPhotosState: AdminPhotosState | null;
+  onAdminPhotosUpdate: (next: AdminPhotosState) => void;
+  adminCorreioState: AdminCorreioState | null;
+  onAdminCorreioUpdate: (next: AdminCorreioState) => void;
   adminToken: string | null;
   onAdminTokenChange: (token: string | null) => void;
   onBackToGame: () => void;
 }
 
-type AdminTab = 'claims' | 'participants' | 'winners' | 'qrcode';
+type AdminTab =
+  | 'claims'
+  | 'participants'
+  | 'winners'
+  | 'quiz'
+  | 'photos'
+  | 'correio'
+  | 'qrcode';
 
 export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
   gameState,
+  localBingoParticipants = [],
+  adminQuizState,
+  onAdminQuizUpdate,
+  adminPhotosState,
+  onAdminPhotosUpdate,
+  adminCorreioState,
+  onAdminCorreioUpdate,
   adminToken,
   onAdminTokenChange,
   onBackToGame,
@@ -60,7 +90,7 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
   const [authLoading, setAuthLoading] = useState(false);
 
   const [tab, setTab] = useState<AdminTab>('claims');
-  const [participants, setParticipants] = useState<Participant[]>([]);
+  const [firestoreParticipants, setFirestoreParticipants] = useState<Participant[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedParticipantId, setSelectedParticipantId] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
@@ -99,15 +129,16 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
   }, [partyUrl]);
 
   useEffect(() => {
-    if (!adminToken) return;
+    if (!adminToken || !isFirebaseConfigured) return;
     const unsub = subscribeAdminParticipants(
       gameState.roundNumber,
-      (list) => setParticipants(list),
+      (list) => setFirestoreParticipants(list),
       (err) => setFeedback(err.message),
     );
     return () => unsub();
   }, [adminToken, gameState.roundNumber]);
 
+  const participants = isFirebaseConfigured ? firestoreParticipants : localBingoParticipants;
   const selectedParticipant =
     participants.find((p) => p.id === selectedParticipantId) || null;
   const winners = gameState.winners;
@@ -401,21 +432,66 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
         <div
           role="tablist"
           aria-label="Seções do painel"
-          className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-1.5 bg-[#F6E7D3] border-2 border-[#4A0D12] rounded-2xl"
+          className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 p-1.5 bg-[#F6E7D3] border-2 border-[#4A0D12] rounded-2xl"
         >
           <button
             type="button"
             role="tab"
             aria-selected={tab === 'claims'}
             onClick={() => setTab('claims')}
-            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               tab === 'claims'
                 ? 'bg-[#D62828] text-white'
                 : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
             }`}
           >
             <Trophy className="w-4 h-4 shrink-0" />
-            <span>Validações ({pendingClaims.length})</span>
+            <span>Bingo ({pendingClaims.length})</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'quiz'}
+            onClick={() => setTab('quiz')}
+            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              tab === 'quiz'
+                ? 'bg-[#D62828] text-white'
+                : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
+            }`}
+          >
+            <HelpCircle className="w-4 h-4 shrink-0" />
+            <span>Quiz ao Vivo</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'photos'}
+            onClick={() => setTab('photos')}
+            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              tab === 'photos'
+                ? 'bg-[#D62828] text-white'
+                : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
+            }`}
+          >
+            <Camera className="w-4 h-4 shrink-0" />
+            <span>Click &amp; Awards</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'correio'}
+            onClick={() => setTab('correio')}
+            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              tab === 'correio'
+                ? 'bg-[#D62828] text-white'
+                : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
+            }`}
+          >
+            <Mail className="w-4 h-4 shrink-0" />
+            <span>Correio do Caos</span>
           </button>
 
           <button
@@ -423,7 +499,7 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
             role="tab"
             aria-selected={tab === 'participants'}
             onClick={() => setTab('participants')}
-            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               tab === 'participants'
                 ? 'bg-[#D62828] text-white'
                 : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
@@ -438,7 +514,7 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
             role="tab"
             aria-selected={tab === 'winners'}
             onClick={() => setTab('winners')}
-            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               tab === 'winners'
                 ? 'bg-[#D62828] text-white'
                 : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
@@ -453,7 +529,7 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
             role="tab"
             aria-selected={tab === 'qrcode'}
             onClick={() => setTab('qrcode')}
-            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               tab === 'qrcode'
                 ? 'bg-[#D62828] text-white'
                 : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
@@ -537,7 +613,12 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
                           disabled={actionBusy}
                           onClick={() =>
                             verifySessionAndRun(
-                              () => validateWinnerInFirestore(claim),
+                              () =>
+                                isFirebaseConfigured
+                                  ? validateWinnerInFirestore(claim)
+                                  : adminBingoActionLocalApi(adminToken, 'validate', {
+                                      participantId: claim.id,
+                                    }).then(() => {}),
                               `Bingo de ${claim.name} validado com sucesso!`,
                             )
                           }
@@ -552,7 +633,12 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
                           disabled={actionBusy}
                           onClick={() =>
                             verifySessionAndRun(
-                              () => rejectClaimInFirestore(claim.id),
+                              () =>
+                                isFirebaseConfigured
+                                  ? rejectClaimInFirestore(claim.id)
+                                  : adminBingoActionLocalApi(adminToken, 'reject', {
+                                      participantId: claim.id,
+                                    }).then(() => {}),
                               `Solicitação de ${claim.name} devolvida para conferência.`,
                             )
                           }
@@ -580,7 +666,12 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
                     disabled={actionBusy}
                     onClick={() =>
                       verifySessionAndRun(
-                        () => setGameStatusInFirestore('closed'),
+                        () =>
+                          isFirebaseConfigured
+                            ? setGameStatusInFirestore('closed')
+                            : adminBingoActionLocalApi(adminToken, 'status', {
+                                status: 'closed',
+                              }).then(() => {}),
                         'Bingo encerrado.',
                       )
                     }
@@ -595,7 +686,12 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
                     disabled={actionBusy}
                     onClick={() =>
                       verifySessionAndRun(
-                        () => setGameStatusInFirestore('active'),
+                        () =>
+                          isFirebaseConfigured
+                            ? setGameStatusInFirestore('active')
+                            : adminBingoActionLocalApi(adminToken, 'status', {
+                                status: 'active',
+                              }).then(() => {}),
                         'Bingo reaberto!',
                       )
                     }
@@ -611,7 +707,10 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
                   disabled={actionBusy}
                   onClick={() =>
                     verifySessionAndRun(
-                      () => startNewRoundInFirestore(gameState.roundNumber),
+                      () =>
+                        isFirebaseConfigured
+                          ? startNewRoundInFirestore(gameState.roundNumber)
+                          : adminBingoActionLocalApi(adminToken, 'new-round').then(() => {}),
                       'Nova rodada iniciada! Novas cartelas foram distribuídas.',
                     )
                   }
@@ -646,7 +745,10 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
                           onClick={() => {
                             setConfirmResetAll(false);
                             verifySessionAndRun(
-                              () => resetAllGameInFirestore(),
+                              () =>
+                                isFirebaseConfigured
+                                  ? resetAllGameInFirestore()
+                                  : adminBingoActionLocalApi(adminToken, 'reset').then(() => {}),
                               'Bingo reiniciado do zero!',
                             );
                           }}
@@ -734,6 +836,33 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
               </div>
             )}
           </div>
+        )}
+
+        {tab === 'quiz' && (
+          <QuizAdminSection
+            adminToken={adminToken}
+            adminQuizState={adminQuizState}
+            onAdminQuizUpdate={onAdminQuizUpdate}
+            onFeedback={setFeedback}
+          />
+        )}
+
+        {tab === 'photos' && (
+          <PhotosAdminSection
+            adminToken={adminToken}
+            adminPhotosState={adminPhotosState}
+            onAdminPhotosUpdate={onAdminPhotosUpdate}
+            onFeedback={setFeedback}
+          />
+        )}
+
+        {tab === 'correio' && (
+          <CorreioAdminSection
+            adminToken={adminToken}
+            adminCorreioState={adminCorreioState}
+            onAdminCorreioUpdate={onAdminCorreioUpdate}
+            onFeedback={setFeedback}
+          />
         )}
 
         {tab === 'winners' && (
@@ -877,7 +1006,12 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
                   disabled={actionBusy}
                   onClick={() =>
                     verifySessionAndRun(
-                      () => validateWinnerInFirestore(selectedParticipant),
+                      () =>
+                        isFirebaseConfigured
+                          ? validateWinnerInFirestore(selectedParticipant)
+                          : adminBingoActionLocalApi(adminToken, 'validate', {
+                              participantId: selectedParticipant.id,
+                            }).then(() => {}),
                       `Bingo de ${selectedParticipant.name} validado!`,
                     )
                   }

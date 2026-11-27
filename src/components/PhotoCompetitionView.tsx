@@ -1,0 +1,715 @@
+import React, { useEffect, useRef, useState } from 'react';
+import confetti from 'canvas-confetti';
+import {
+  ArrowLeft,
+  Camera,
+  Check,
+  ImagePlus,
+  QrCode,
+  ShieldCheck,
+  Star,
+  Trophy,
+  Upload,
+  X,
+} from 'lucide-react';
+import { motion } from 'motion/react';
+import { uploadPhotoApi, voteOnPhotoApi } from '../services/gamesApi';
+import type { Participant } from '../shared/bingo';
+import type { PhotoEntryPublic, PublicPhotosState } from '../shared/games';
+import { playBingoFanfare, playTapSound } from '../utils/sound';
+import { RetroBrandMark } from './RetroBrandMark';
+
+interface PhotoCompetitionViewProps {
+  participant: Participant;
+  photosState: PublicPhotosState;
+  onPhotosStateUpdate: (next: PublicPhotosState) => void;
+  onBackToHub: () => void;
+  onOpenAdmin: () => void;
+  onOpenQr: () => void;
+}
+
+async function compressImageFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Não foi possível ler a imagem selecionada.'));
+    reader.onload = () => {
+      const dataUrl = reader.result as string;
+      const img = new Image();
+      img.onerror = () => {
+        // If browser cannot decode (e.g. edge format), fall back to raw dataUrl for server check
+        resolve(dataUrl);
+      };
+      img.onload = () => {
+        const maxDim = 1400;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          if (width >= height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const compressed = canvas.toDataURL('image/jpeg', 0.84);
+        resolve(compressed);
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
+  participant,
+  photosState,
+  onPhotosStateUpdate,
+  onBackToHub,
+  onOpenAdmin,
+  onOpenQr,
+}) => {
+  const [subTab, setSubTab] = useState<'gallery' | 'ranking'>('gallery');
+  const [showUploadModal, setShowUploadModal] = useState(false);
+  const [previewDataUrl, setPreviewDataUrl] = useState<string>('');
+  const [caption, setCaption] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const [votingPhotoId, setVotingPhotoId] = useState<string | null>(null);
+  const [lightboxPhoto, setLightboxPhoto] = useState<PhotoEntryPublic | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const celebratedRef = useRef<string | null>(null);
+
+  const { settings, winnerDeclaration } = photosState;
+  const limitReached = photosState.myPhotoCount >= settings.maxPhotosPerParticipant;
+  const canUpload = settings.status === 'open' && settings.uploadsOpen && !limitReached;
+  const canVote = settings.status === 'open' && settings.votingOpen;
+
+  useEffect(() => {
+    if (winnerDeclaration && celebratedRef.current !== winnerDeclaration.declaredAt) {
+      celebratedRef.current = winnerDeclaration.declaredAt;
+      playBingoFanfare();
+      try {
+        confetti({
+          particleCount: 140,
+          spread: 90,
+          origin: { y: 0.55 },
+          colors: ['#D62828', '#FF9EB5', '#F59E0B', '#FFFDF9'],
+        });
+      } catch {
+        // Optional
+      }
+    }
+  }, [winnerDeclaration]);
+
+  useEffect(() => {
+    if (lightboxPhoto) {
+      const updated = photosState.photos.find((p) => p.id === lightboxPhoto.id);
+      if (updated) setLightboxPhoto(updated);
+    }
+  }, [photosState.photos]);
+
+  async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setError('Selecione um arquivo de imagem válido (JPG, PNG ou WebP).');
+      return;
+    }
+    setError(null);
+    try {
+      const compressed = await compressImageFile(file);
+      setPreviewDataUrl(compressed);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao processar imagem.');
+    }
+  }
+
+  async function handleUploadSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!previewDataUrl || uploading) return;
+    setUploading(true);
+    setError(null);
+    try {
+      const res = await uploadPhotoApi(participant.id, previewDataUrl, caption);
+      onPhotosStateUpdate(res.state);
+      setShowUploadModal(false);
+      setPreviewDataUrl('');
+      setCaption('');
+      setFeedback('Foto enviada com sucesso para a galeria do Click & Awards!');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao enviar foto.');
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function handleVote(photoId: string, score: number) {
+    if (!canVote || votingPhotoId) return;
+    setVotingPhotoId(photoId);
+    setError(null);
+    try {
+      playTapSound(true);
+      const res = await voteOnPhotoApi(participant.id, photoId, score);
+      onPhotosStateUpdate(res.state);
+      setFeedback(`Nota ${score}/10 registrada com sucesso!`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível registrar seu voto.');
+    } finally {
+      setVotingPhotoId(null);
+    }
+  }
+
+  return (
+    <div className="min-h-[100dvh] flex flex-col pb-14">
+      <header className="sticky top-0 z-30 border-b border-[#E4A59F]/70 bg-[#FDF5EA]/95 backdrop-blur-md">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={onBackToHub}
+              className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-[#2B1215] hover:text-[#D62828] min-h-[44px] pr-2 cursor-pointer whitespace-nowrap"
+            >
+              <ArrowLeft className="w-4 h-4 shrink-0" />
+              <span>Jogos</span>
+            </button>
+            <div className="hidden sm:block">
+              <RetroBrandMark compact />
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 sm:gap-4 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenQr}
+              className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#6E474B] hover:text-[#D62828] min-h-[44px] px-2 cursor-pointer whitespace-nowrap"
+            >
+              <QrCode className="w-4 h-4" />
+              <span className="hidden sm:inline">QR Code</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenAdmin}
+              className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#6E474B] hover:text-[#D62828] min-h-[44px] px-2 cursor-pointer whitespace-nowrap"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span>Organização</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 pt-5 sm:pt-8 space-y-6">
+        {/* Competition Header Card */}
+        <section className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-3xl p-5 sm:p-7 retro-shadow-md flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+          <div className="space-y-1.5 min-w-0">
+            <p className="text-xs font-semibold text-[#6E474B] tabular-nums">
+              {participant.name} · {photosState.totalPhotosCount} fotos participantes · {photosState.totalVotesCount} votos
+            </p>
+            <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[#D62828]">
+              CLICK &amp; AWARDS 📸
+            </h1>
+            <p className="text-sm sm:text-base font-semibold text-[#2B1215] italic">
+              “Não basta estar na festa. Tem que produzir conteúdo.”
+            </p>
+            <p className="text-xs sm:text-sm font-bold text-[#6E474B] tabular-nums pt-1">
+              Você enviou {photosState.myPhotoCount} de {settings.maxPhotosPerParticipant} fotos.
+            </p>
+          </div>
+
+          <div className="flex flex-col sm:items-end gap-2.5 shrink-0">
+            <button
+              type="button"
+              disabled={!canUpload}
+              onClick={() => {
+                setError(null);
+                setShowUploadModal(true);
+              }}
+              className="retro-btn min-h-[52px] px-6 py-3 rounded-2xl bg-[#D62828] hover:bg-[#B91C1C] disabled:opacity-50 disabled:cursor-not-allowed text-white font-display font-extrabold text-base border-2 border-[#4A0D12] retro-shadow-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Camera className="w-5 h-5" />
+              <span>ENVIAR MINHA FOTO</span>
+            </button>
+
+            {limitReached && (
+              <p className="text-xs font-bold text-[#D62828] sm:text-right max-w-xs">
+                Você já atingiu seu limite de {settings.maxPhotosPerParticipant} fotos. Agora é torcer pela votação!
+              </p>
+            )}
+            {!limitReached && (!settings.uploadsOpen || settings.status === 'closed') && (
+              <p className="text-xs font-semibold text-[#6E474B]">
+                Envio de novas fotos pausado ou encerrado pela organização.
+              </p>
+            )}
+          </div>
+        </section>
+
+        {/* Winner Celebration Banner */}
+        {winnerDeclaration && winnerDeclaration.winners.length > 0 && (
+          <motion.section
+            initial={{ opacity: 0, scale: 0.96 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="bg-[#FFE3EA] border-2 border-[#4A0D12] rounded-3xl p-6 sm:p-8 retro-shadow-lg text-center space-y-4"
+          >
+            <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-[#D62828] text-white border-2 border-[#4A0D12] retro-shadow-sm">
+              <Trophy className="w-7 h-7" />
+            </div>
+            <div>
+              <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-[#D62828]">
+                🏆 CLICK &amp; AWARDS {winnerDeclaration.isTie ? '· EMPATE OFICIAL!' : ''}
+              </h2>
+              <p className="mt-1 text-sm sm:text-base font-semibold text-[#2B1215] italic">
+                “Fotógrafo oficial da festa e responsável por registrar os melhores momentos.”
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-w-3xl mx-auto">
+              {winnerDeclaration.winners.map((w) => (
+                <div
+                  key={w.participantId}
+                  className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl p-4 text-left space-y-3"
+                >
+                  {w.topPhotoUrl && (
+                    <img
+                      src={w.topPhotoUrl}
+                      alt={w.topPhotoCaption || `Foto premiada de ${w.participantName}`}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-52 object-cover rounded-xl border border-[#4A0D12]"
+                    />
+                  )}
+                  <div>
+                    <p className="font-display text-xl font-extrabold text-[#2B1215]">
+                      🏆 {w.participantName}
+                    </p>
+                    <p className="text-sm font-bold text-[#D62828] tabular-nums">
+                      {w.totalScore} pontos totais · {w.totalVotes} votos recebidos
+                    </p>
+                    {w.topPhotoCaption && (
+                      <p className="text-xs text-[#6E474B] mt-1">“{w.topPhotoCaption}”</p>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </motion.section>
+        )}
+
+        {(error || feedback) && (
+          <div
+            role="status"
+            className={`px-4 py-3 rounded-xl border-2 text-sm font-bold flex items-center justify-between gap-2 ${
+              error
+                ? 'bg-[#FFE3EA] border-[#D62828] text-[#2B1215]'
+                : 'bg-[#FFFDF9] border-[#4A0D12] text-[#2B1215]'
+            }`}
+          >
+            <span>{error || feedback}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setFeedback(null);
+              }}
+              className="text-xs underline cursor-pointer shrink-0"
+            >
+              Fechar
+            </button>
+          </div>
+        )}
+
+        {/* Sub-navigation Tabs */}
+        {photosState.ranking !== null && (
+          <div className="inline-flex gap-2 p-1.5 bg-[#F6E7D3] border-2 border-[#4A0D12] rounded-2xl">
+            <button
+              type="button"
+              onClick={() => setSubTab('gallery')}
+              className={`min-h-[44px] px-4 py-2 rounded-xl font-display font-bold text-sm cursor-pointer whitespace-nowrap ${
+                subTab === 'gallery'
+                  ? 'bg-[#D62828] text-white'
+                  : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
+              }`}
+            >
+              Galeria ({photosState.photos.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('ranking')}
+              className={`min-h-[44px] px-4 py-2 rounded-xl font-display font-bold text-sm cursor-pointer whitespace-nowrap ${
+                subTab === 'ranking'
+                  ? 'bg-[#D62828] text-white'
+                  : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
+              }`}
+            >
+              Ranking ({photosState.ranking.length})
+            </button>
+          </div>
+        )}
+
+        {/* GALLERY VIEW */}
+        {subTab === 'gallery' && (
+          <>
+            {photosState.photos.length === 0 ? (
+              <div className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-3xl p-8 text-center space-y-2">
+                <p className="font-display text-xl font-extrabold text-[#2B1215]">
+                  Nenhuma foto enviada ainda!
+                </p>
+                <p className="text-sm text-[#6E474B]">
+                  Seja o primeiro fotógrafo oficial da festa clicando em “ENVIAR MINHA FOTO”.
+                </p>
+              </div>
+            ) : (
+              <div className="columns-1 sm:columns-2 lg:columns-3 gap-4 space-y-4">
+                {photosState.photos.map((photo) => (
+                  <article
+                    key={photo.id}
+                    className="break-inside-avoid bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-3xl overflow-hidden retro-shadow-sm flex flex-col"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setLightboxPhoto(photo)}
+                      className="block w-full bg-[#F6E7D3] cursor-pointer overflow-hidden"
+                      aria-label="Abrir foto em tamanho maior"
+                    >
+                      <img
+                        src={photo.imageUrl}
+                        alt={photo.caption || 'Foto da festa Click & Awards'}
+                        referrerPolicy="no-referrer"
+                        loading="lazy"
+                        className="w-full max-h-96 object-cover hover:scale-[1.02] transition-transform duration-200"
+                      />
+                    </button>
+
+                    <div className="p-4 space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-[#6E474B]">
+                            {photo.isMine
+                              ? 'Sua foto'
+                              : photo.authorName
+                                ? `Por ${photo.authorName}`
+                                : 'Autor anônimo durante votação'}
+                          </p>
+                          {photo.caption && (
+                            <p className="mt-1 text-sm font-semibold text-[#2B1215] break-words">
+                              {photo.caption}
+                            </p>
+                          )}
+                        </div>
+
+                        {photo.totalScore !== null && (
+                          <div className="text-right shrink-0 tabular-nums">
+                            <p className="font-display font-extrabold text-base text-[#D62828]">
+                              {photo.totalScore} pts
+                            </p>
+                            <p className="text-[11px] font-semibold text-[#6E474B]">
+                              {photo.voteCount} votos
+                            </p>
+                          </div>
+                        )}
+                      </div>
+
+                      {photo.isMine ? (
+                        <div className="px-3 py-2 rounded-xl bg-[#FDF5EA] border border-[#E4A59F] text-xs font-semibold text-[#6E474B]">
+                          Você não pode avaliar sua própria foto.
+                        </div>
+                      ) : (
+                        <div className="space-y-2 pt-2 border-t border-[#E4A59F]/60">
+                          <div className="flex items-center justify-between text-xs font-bold">
+                            <span className="text-[#2B1215] flex items-center gap-1">
+                              <Star className="w-3.5 h-3.5 text-[#F59E0B] fill-current" />
+                              <span>
+                                {photo.myVote !== null
+                                  ? `Sua nota: ${photo.myVote}/10`
+                                  : 'Avalie de 1 a 10'}
+                              </span>
+                            </span>
+                            {photo.myVote !== null && (
+                              <span className="text-[#D62828] inline-flex items-center gap-1">
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Avaliada</span>
+                              </span>
+                            )}
+                          </div>
+
+                          {canVote && (photo.myVote === null || settings.allowVoteEdit) && (
+                            <div className="grid grid-cols-5 gap-1.5">
+                              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => {
+                                const selected = photo.myVote === num;
+                                return (
+                                  <button
+                                    key={num}
+                                    type="button"
+                                    disabled={votingPhotoId === photo.id}
+                                    onClick={() => handleVote(photo.id, num)}
+                                    className={`min-h-[38px] rounded-lg border font-mono text-xs font-extrabold transition-colors cursor-pointer ${
+                                      selected
+                                        ? 'bg-[#D62828] text-white border-[#4A0D12]'
+                                        : 'bg-[#FDF5EA] hover:bg-[#FFE3EA] text-[#2B1215] border-[#E4A59F]'
+                                    }`}
+                                  >
+                                    {num}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+
+        {/* RANKING VIEW */}
+        {subTab === 'ranking' && photosState.ranking && (
+          <section className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-3xl p-5 sm:p-6 retro-shadow-sm space-y-4">
+            <h2 className="font-display text-xl font-extrabold text-[#2B1215] flex items-center gap-2">
+              <Trophy className="w-5 h-5 text-[#D62828]" />
+              <span>Ranking do Click &amp; Awards</span>
+            </h2>
+
+            {photosState.ranking.length === 0 ? (
+              <p className="text-sm text-[#6E474B]">Nenhum participante pontuou ainda.</p>
+            ) : (
+              <div className="divide-y divide-[#E4A59F]/60">
+                {photosState.ranking.map((entry) => (
+                  <div key={entry.participantId} className="py-3.5 space-y-2">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="w-8 font-mono text-base font-extrabold text-[#D62828] tabular-nums">
+                          {entry.rank}º
+                        </span>
+                        <div className="min-w-0">
+                          <p className="font-display font-extrabold text-base text-[#2B1215] truncate">
+                            {entry.participantName}
+                          </p>
+                          <p className="text-xs font-semibold text-[#6E474B] tabular-nums">
+                            {entry.photoCount} {entry.photoCount === 1 ? 'foto' : 'fotos'} · {entry.totalVotes} votos
+                          </p>
+                        </div>
+                      </div>
+                      <span className="font-mono text-lg font-extrabold text-[#2B1215] tabular-nums shrink-0">
+                        {entry.totalScore} pts
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2 pl-11">
+                      {entry.photos.map((ph, idx) => (
+                        <div
+                          key={ph.photoId}
+                          className="flex items-center gap-2 bg-[#FDF5EA] border border-[#E4A59F] rounded-xl p-1.5 pr-3 text-xs"
+                        >
+                          <img
+                            src={ph.imageUrl}
+                            alt={`Foto ${idx + 1} de ${entry.participantName}`}
+                            referrerPolicy="no-referrer"
+                            className="w-9 h-9 rounded-lg object-cover"
+                          />
+                          <span className="font-mono font-bold tabular-nums text-[#2B1215]">
+                            {ph.score} pts
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+      </main>
+
+      {/* UPLOAD MODAL */}
+      {showUploadModal && (
+        <div
+          className="fixed inset-0 z-50 bg-[#2B1215]/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="relative w-full max-w-md bg-[#FDF5EA] border-2 border-[#4A0D12] rounded-3xl p-5 sm:p-6 retro-shadow-lg my-auto space-y-4">
+            <button
+              type="button"
+              onClick={() => setShowUploadModal(false)}
+              aria-label="Fechar envio de foto"
+              className="absolute top-3.5 right-3.5 w-11 h-11 rounded-xl flex items-center justify-center text-[#6E474B] hover:text-[#2B1215] cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div>
+              <h2 className="font-display text-2xl font-extrabold text-[#D62828]">
+                Enviar foto da festa
+              </h2>
+              <p className="mt-1 text-xs sm:text-sm text-[#6E474B]">
+                Você pode enviar até {settings.maxPhotosPerParticipant} fotos (JPG, PNG ou WebP).
+              </p>
+            </div>
+
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={handleFileSelect}
+              className="hidden"
+            />
+            <input
+              ref={galleryInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleFileSelect}
+              className="hidden"
+            />
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => cameraInputRef.current?.click()}
+                className="min-h-[52px] px-3 py-2.5 rounded-xl bg-[#FF9EB5] hover:bg-[#ff8aa6] border-2 border-[#4A0D12] font-bold text-xs sm:text-sm text-[#2B1215] inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Camera className="w-4 h-4 shrink-0" />
+                <span>Tirar foto</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => galleryInputRef.current?.click()}
+                className="min-h-[52px] px-3 py-2.5 rounded-xl bg-[#FFFDF9] hover:bg-[#FFE3EA] border-2 border-[#4A0D12] font-bold text-xs sm:text-sm text-[#2B1215] inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <ImagePlus className="w-4 h-4 shrink-0" />
+                <span>Da galeria</span>
+              </button>
+            </div>
+
+            {previewDataUrl && (
+              <form onSubmit={handleUploadSubmit} className="space-y-3">
+                <img
+                  src={previewDataUrl}
+                  alt="Pré-visualização da foto"
+                  className="w-full max-h-64 object-cover rounded-2xl border-2 border-[#4A0D12]"
+                />
+                <div>
+                  <label htmlFor="photo-caption" className="block text-xs font-bold text-[#2B1215] mb-1">
+                    Legenda opcional (máx. 140 caracteres)
+                  </label>
+                  <input
+                    id="photo-caption"
+                    type="text"
+                    maxLength={140}
+                    value={caption}
+                    onChange={(e) => setCaption(e.target.value)}
+                    placeholder="Ex: Esse momento merece o prêmio!"
+                    className="w-full min-h-[46px] px-3.5 py-2 rounded-xl bg-[#FFFDF9] border-2 border-[#E4A59F] focus:border-[#D62828] focus:outline-none text-sm font-medium"
+                  />
+                </div>
+
+                <p className="text-[11px] text-[#6E474B] leading-relaxed">
+                  Aviso: as fotos enviadas ficam visíveis na galeria para todos os convidados da festa durante a competição.
+                </p>
+
+                <button
+                  type="submit"
+                  disabled={uploading}
+                  className="retro-btn w-full min-h-[52px] px-5 py-3 rounded-xl bg-[#D62828] hover:bg-[#B91C1C] disabled:opacity-60 text-white font-display font-extrabold text-base border-2 border-[#4A0D12] retro-shadow-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>{uploading ? 'Enviando...' : 'Publicar foto na competição'}</span>
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* LIGHTBOX MODAL */}
+      {lightboxPhoto && (
+        <div
+          className="fixed inset-0 z-50 bg-[#2B1215]/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="relative w-full max-w-2xl bg-[#FDF5EA] border-2 border-[#4A0D12] rounded-3xl p-4 sm:p-6 retro-shadow-lg my-auto space-y-4">
+            <button
+              type="button"
+              onClick={() => setLightboxPhoto(null)}
+              aria-label="Fechar visualização"
+              className="absolute top-3 right-3 z-10 w-11 h-11 rounded-xl bg-[#FFFDF9]/90 border border-[#4A0D12] flex items-center justify-center text-[#2B1215] cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <img
+              src={lightboxPhoto.imageUrl}
+              alt={lightboxPhoto.caption || 'Foto ampliada'}
+              referrerPolicy="no-referrer"
+              className="w-full max-h-[65dvh] object-contain rounded-2xl bg-[#2B1215]"
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-bold text-[#6E474B]">
+                  {lightboxPhoto.isMine
+                    ? 'Sua foto'
+                    : lightboxPhoto.authorName
+                      ? `Por ${lightboxPhoto.authorName}`
+                      : 'Autor anônimo durante votação'}
+                </p>
+                {lightboxPhoto.caption && (
+                  <p className="text-sm font-bold text-[#2B1215] mt-0.5">{lightboxPhoto.caption}</p>
+                )}
+              </div>
+              {lightboxPhoto.totalScore !== null && (
+                <p className="font-mono font-extrabold text-base text-[#D62828] tabular-nums">
+                  {lightboxPhoto.totalScore} pts · {lightboxPhoto.voteCount} votos
+                </p>
+              )}
+            </div>
+
+            {!lightboxPhoto.isMine &&
+              canVote &&
+              (lightboxPhoto.myVote === null || settings.allowVoteEdit) && (
+                <div className="space-y-2 pt-2 border-t border-[#E4A59F]">
+                  <p className="text-xs font-bold text-[#2B1215]">
+                    {lightboxPhoto.myVote !== null
+                      ? `Sua nota atual: ${lightboxPhoto.myVote}/10 (toque para alterar)`
+                      : 'Dê uma nota de 1 a 10:'}
+                  </p>
+                  <div className="grid grid-cols-5 sm:grid-cols-10 gap-1.5">
+                    {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => (
+                      <button
+                        key={num}
+                        type="button"
+                        disabled={votingPhotoId === lightboxPhoto.id}
+                        onClick={() => handleVote(lightboxPhoto.id, num)}
+                        className={`min-h-[42px] rounded-lg border font-mono text-sm font-extrabold cursor-pointer ${
+                          lightboxPhoto.myVote === num
+                            ? 'bg-[#D62828] text-white border-[#4A0D12]'
+                            : 'bg-[#FFFDF9] hover:bg-[#FFE3EA] text-[#2B1215] border-[#4A0D12]'
+                        }`}
+                      >
+                        {num}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

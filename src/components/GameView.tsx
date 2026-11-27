@@ -1,5 +1,5 @@
 import React from 'react';
-import { Award, LogOut, QrCode, ShieldCheck, Sparkles, Trophy } from 'lucide-react';
+import { ArrowLeft, Award, LogOut, QrCode, ShieldCheck, Sparkles, Trophy } from 'lucide-react';
 import {
   MARKABLE_CELLS_COUNT,
   findWinningLines,
@@ -17,6 +17,7 @@ interface GameViewProps {
   onToggleCell: (index: number) => void;
   onShoutBingo: () => void;
   onReopenClaimScreen: () => void;
+  onBackToHub?: () => void;
   onOpenAdmin: () => void;
   onOpenQr: () => void;
   onOpenWinners: () => void;
@@ -29,6 +30,7 @@ export const GameView: React.FC<GameViewProps> = ({
   onToggleCell,
   onShoutBingo,
   onReopenClaimScreen,
+  onBackToHub,
   onOpenAdmin,
   onOpenQr,
   onOpenWinners,
@@ -45,7 +47,21 @@ export const GameView: React.FC<GameViewProps> = ({
       {/* Compact single-row top bar (< 9% mobile viewport height) */}
       <header className="sticky top-0 z-30 border-b border-[#E4A59F]/70 bg-[#FDF5EA]/95 backdrop-blur-md">
         <div className="max-w-6xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-4">
-          <RetroBrandMark compact />
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            {onBackToHub && (
+              <button
+                type="button"
+                onClick={onBackToHub}
+                className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-[#2B1215] hover:text-[#D62828] min-h-[44px] pr-2 cursor-pointer whitespace-nowrap"
+              >
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+                <span>Jogos</span>
+              </button>
+            )}
+            <div className={onBackToHub ? 'hidden sm:block' : ''}>
+              <RetroBrandMark compact />
+            </div>
+          </div>
           <div className="flex items-center gap-2 sm:gap-4 shrink-0">
             <button
               type="button"

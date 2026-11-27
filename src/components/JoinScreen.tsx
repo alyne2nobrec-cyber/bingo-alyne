@@ -1,6 +1,12 @@
 import React, { useState } from 'react';
 import { ArrowRight, KeyRound, QrCode, ShieldCheck, Trophy } from 'lucide-react';
+import { isFirebaseConfigured } from '../firebase';
 import { joinParticipant, lookupParticipantByCode } from '../services/bingoFirestore';
+import {
+  joinParticipantLocalApi,
+  lookupParticipantLocalApi,
+  syncParticipantWithServer,
+} from '../services/gamesApi';
 import type { PublicGameState, RecoveryCandidate } from '../shared/bingo';
 import { RetroBrandMark } from './RetroBrandMark';
 
@@ -37,12 +43,22 @@ export const JoinScreen: React.FC<JoinScreenProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const result = await joinParticipant(trimmed, forceNew);
+      const result = isFirebaseConfigured
+        ? await joinParticipant(trimmed, forceNew)
+        : await joinParticipantLocalApi(trimmed, forceNew);
       if (result.needsRecoveryConfirmation && result.matches) {
         setRecoveryCandidates(result.matches);
         return;
       }
       if (result.participant?.id) {
+        if (isFirebaseConfigured) {
+          await syncParticipantWithServer({
+            id: result.participant.id,
+            name: result.participant.name,
+            recoveryCode: result.participant.recoveryCode,
+            createdAt: result.participant.createdAt,
+          }).catch(() => {});
+        }
         onJoinSuccess(result.participant.id);
       }
     } catch (err) {
@@ -50,7 +66,7 @@ export const JoinScreen: React.FC<JoinScreenProps> = ({
       if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
         setError('Sem permissão no Firestore. Publique o arquivo firestore.rules no Console do Firebase.');
       } else {
-        setError(msg || 'Não foi possível entrar no bingo agora.');
+        setError(msg || 'Não foi possível entrar no jogo agora.');
       }
     } finally {
       setLoading(false);
@@ -61,21 +77,31 @@ export const JoinScreen: React.FC<JoinScreenProps> = ({
     e.preventDefault();
     const clean = recoveryCode.trim().toUpperCase();
     if (!clean) {
-      setError('Digite o código da sua cartela (ex: ALY-482).');
+      setError('Digite o código da sua sessão (ex: ALY-482).');
       return;
     }
 
     setLoading(true);
     setError(null);
     try {
-      const found = await lookupParticipantByCode(clean);
+      const found = isFirebaseConfigured
+        ? await lookupParticipantByCode(clean)
+        : await lookupParticipantLocalApi(clean);
+      if (isFirebaseConfigured) {
+        await syncParticipantWithServer({
+          id: found.id,
+          name: found.name,
+          recoveryCode: found.recoveryCode,
+          createdAt: found.createdAt,
+        }).catch(() => {});
+      }
       onJoinSuccess(found.id);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
         setError('Sem permissão no Firestore. Publique o arquivo firestore.rules no Console do Firebase.');
       } else {
-        setError(msg || 'Código não encontrado nesta rodada.');
+        setError(msg || 'Código não encontrado.');
       }
     } finally {
       setLoading(false);
@@ -149,7 +175,7 @@ export const JoinScreen: React.FC<JoinScreenProps> = ({
                   onClick={() => setStep('name')}
                   className="retro-btn w-full min-h-[56px] px-6 py-4 rounded-2xl bg-[#D62828] hover:bg-[#B91C1C] text-white font-display text-xl font-extrabold tracking-wide border-2 border-[#4A0D12] retro-shadow-md flex items-center justify-center gap-3 cursor-pointer"
                 >
-                  <span>ENTRAR NO BINGO</span>
+                  <span>ENTRAR NO ALYNE GAMES</span>
                   <ArrowRight className="w-6 h-6" />
                 </button>
 
@@ -162,7 +188,7 @@ export const JoinScreen: React.FC<JoinScreenProps> = ({
                   className="mt-4 w-full min-h-[44px] inline-flex items-center justify-center gap-2 text-sm font-semibold text-[#6E474B] hover:text-[#2B1215] transition-colors cursor-pointer"
                 >
                   <KeyRound className="w-4 h-4" />
-                  <span>Já tenho uma cartela (recuperar pelo código)</span>
+                  <span>Já entrei antes (recuperar pelo código)</span>
                 </button>
               </div>
             )}
@@ -185,7 +211,7 @@ export const JoinScreen: React.FC<JoinScreenProps> = ({
                         Qual é o seu nome?
                       </h2>
                       <p className="mt-1 text-sm text-[#6E474B]">
-                        Sem senha e sem cadastro. É só digitar seu nome para receber sua cartela exclusiva 5×5.
+                        Sem senha e sem cadastro. É só digitar seu nome para jogar Bingo, Quiz, Click &amp; Awards e Correio do Caos.
                       </p>
                     </div>
 
@@ -216,7 +242,7 @@ export const JoinScreen: React.FC<JoinScreenProps> = ({
                       disabled={loading}
                       className="retro-btn w-full min-h-[52px] px-6 py-3 rounded-xl bg-[#D62828] hover:bg-[#B91C1C] disabled:opacity-60 text-white font-display text-lg font-extrabold border-2 border-[#4A0D12] retro-shadow-sm cursor-pointer"
                     >
-                      {loading ? 'Gerando cartela...' : 'Gerar minha cartela'}
+                      {loading ? 'Entrando...' : 'Entrar nos jogos'}
                     </button>
 
                     <div className="flex items-center justify-between pt-1">
