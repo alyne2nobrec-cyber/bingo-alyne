@@ -13,8 +13,17 @@ import {
   where,
   writeBatch,
   type DocumentData,
+  type Firestore,
 } from 'firebase/firestore';
 import { db } from '../firebase';
+function requireDb(): Firestore {
+  if (!db) {
+    throw new Error(
+      'Firebase Firestore não configurado. Defina as variáveis VITE_FIREBASE_* no ambiente.',
+    );
+  }
+  return db;
+}
 import {
   FREE_CELL_INDEX,
   TOTAL_CELLS,
@@ -126,7 +135,8 @@ function mapWinnerDoc(data: DocumentData): WinnerRecord {
 }
 
 export async function ensureGameDoc(): Promise<{ roundNumber: number; status: GameStatus }> {
-  const gameRef = doc(db, 'game', 'current');
+  const firestore = requireDb();
+  const gameRef = doc(firestore, 'game', 'current');
   try {
     const snap = await getDoc(gameRef);
     if (snap.exists()) {
@@ -151,6 +161,11 @@ export function subscribeGameAndWinners(
   onUpdate: (state: PublicGameState) => void,
   onError: (err: Error) => void,
 ): () => void {
+  if (!db) {
+    onError(new Error('Firebase Firestore não configurado. Defina as variáveis VITE_FIREBASE_* no ambiente.'));
+    return () => {};
+  }
+  const firestore = db;
   let roundNumber = 1;
   let status: GameStatus = 'active';
   let winners: WinnerRecord[] = [];
@@ -173,7 +188,7 @@ export function subscribeGameAndWinners(
     if (unsubParticipants) {
       unsubParticipants();
     }
-    const q = query(collection(db, 'participants'), where('roundNumber', '==', round));
+    const q = query(collection(firestore, 'participants'), where('roundNumber', '==', round));
     unsubParticipants = onSnapshot(
       q,
       (snap) => {
@@ -196,7 +211,7 @@ export function subscribeGameAndWinners(
   };
 
   const unsubGame = onSnapshot(
-    doc(db, 'game', 'current'),
+    doc(firestore, 'game', 'current'),
     (snap) => {
       if (!snap.exists()) {
         ensureGameDoc().catch((err) => onError(err instanceof Error ? err : new Error(String(err))));
@@ -221,7 +236,7 @@ export function subscribeGameAndWinners(
     },
   );
 
-  const winnersQuery = query(collection(db, 'winners'), orderBy('validatedAt', 'desc'));
+  const winnersQuery = query(collection(firestore, 'winners'), orderBy('validatedAt', 'desc'));
   const unsubWinners = onSnapshot(
     winnersQuery,
     (snap) => {
@@ -250,6 +265,10 @@ export function subscribeParticipant(
   onMissing: () => void,
   onError: (err: Error) => void,
 ): () => void {
+  if (!db) {
+    onError(new Error('Firebase Firestore não configurado. Defina as variáveis VITE_FIREBASE_* no ambiente.'));
+    return () => {};
+  }
   const path = `participants/${participantId}`;
   return onSnapshot(
     doc(db, 'participants', participantId),
@@ -275,6 +294,10 @@ export function subscribeAdminParticipants(
   onData: (participants: Participant[]) => void,
   onError: (err: Error) => void,
 ): () => void {
+  if (!db) {
+    onError(new Error('Firebase Firestore não configurado. Defina as variáveis VITE_FIREBASE_* no ambiente.'));
+    return () => {};
+  }
   const q = query(collection(db, 'participants'), where('roundNumber', '==', roundNumber));
   return onSnapshot(
     q,
@@ -317,12 +340,13 @@ export async function joinParticipant(
     throw new Error('Digite seu nome com pelo menos 2 letras (máximo 40 caracteres).');
   }
 
+  const firestore = requireDb();
   const game = await ensureGameDoc();
   const normalized = normalizeGuestName(cleanName);
 
   try {
     const roundSnap = await getDocs(
-      query(collection(db, 'participants'), where('roundNumber', '==', game.roundNumber)),
+      query(collection(firestore, 'participants'), where('roundNumber', '==', game.roundNumber)),
     );
 
     const existingSignatures = new Set<string>();
@@ -385,8 +409,8 @@ export async function joinParticipant(
       updatedAt: serverTimestamp(),
     };
 
-    await setDoc(doc(db, 'participants', id), payload);
-    const createdSnap = await getDoc(doc(db, 'participants', id));
+    await setDoc(doc(firestore, 'participants', id), payload);
+    const createdSnap = await getDoc(doc(firestore, 'participants', id));
     if (!createdSnap.exists()) {
       throw new Error('Não foi possível confirmar a criação da cartela.');
     }
@@ -402,11 +426,12 @@ export async function lookupParticipantByCode(code: string): Promise<Participant
   if (!cleanCode) {
     throw new Error('Informe o código da cartela.');
   }
+  const firestore = requireDb();
   const game = await ensureGameDoc();
 
   try {
     const q = query(
-      collection(db, 'participants'),
+      collection(firestore, 'participants'),
       where('roundNumber', '==', game.roundNumber),
       where('recoveryCode', '==', cleanCode),
     );
@@ -458,6 +483,7 @@ export async function toggleParticipantCell(
     clearClaimAt = true;
   }
 
+  const firestore = requireDb();
   const path = `participants/${participant.id}`;
   try {
     const updatePayload: Record<string, unknown> = {
@@ -469,7 +495,7 @@ export async function toggleParticipantCell(
     if (clearClaimAt) {
       updatePayload.claimAt = null;
     }
-    await updateDoc(doc(db, 'participants', participant.id), updatePayload);
+    await updateDoc(doc(firestore, 'participants', participant.id), updatePayload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -487,10 +513,11 @@ export async function claimParticipantBingo(
     throw new Error('Complete uma linha, coluna ou diagonal antes de gritar Bingo!');
   }
 
+  const firestore = requireDb();
   const chosenLine = winningLines[0];
   const path = `participants/${participant.id}`;
   try {
-    await updateDoc(doc(db, 'participants', participant.id), {
+    await updateDoc(doc(firestore, 'participants', participant.id), {
       claimStatus: 'pending',
       winningLine: chosenLine,
       claimAt: serverTimestamp(),
@@ -509,16 +536,17 @@ export async function validateWinnerInFirestore(participant: Participant): Promi
     throw new Error('Esta cartela ainda não possui uma linha, coluna ou diagonal completa.');
   }
 
+  const firestore = requireDb();
   const winnerId = createId();
-  const batch = writeBatch(db);
+  const batch = writeBatch(firestore);
 
-  batch.update(doc(db, 'participants', participant.id), {
+  batch.update(doc(firestore, 'participants', participant.id), {
     claimStatus: 'validated',
     winningLine: chosenLine,
     updatedAt: serverTimestamp(),
   });
 
-  batch.set(doc(db, 'winners', winnerId), {
+  batch.set(doc(firestore, 'winners', winnerId), {
     id: winnerId,
     roundNumber: participant.roundNumber,
     participantId: participant.id,
@@ -538,9 +566,10 @@ export async function validateWinnerInFirestore(participant: Participant): Promi
 }
 
 export async function rejectClaimInFirestore(participantId: string): Promise<void> {
+  const firestore = requireDb();
   const path = `participants/${participantId}`;
   try {
-    await updateDoc(doc(db, 'participants', participantId), {
+    await updateDoc(doc(firestore, 'participants', participantId), {
       claimStatus: 'rejected',
       updatedAt: serverTimestamp(),
     });
@@ -550,8 +579,9 @@ export async function rejectClaimInFirestore(participantId: string): Promise<voi
 }
 
 export async function setGameStatusInFirestore(status: GameStatus): Promise<void> {
+  const firestore = requireDb();
   try {
-    await updateDoc(doc(db, 'game', 'current'), {
+    await updateDoc(doc(firestore, 'game', 'current'), {
       status,
       updatedAt: serverTimestamp(),
     });
@@ -561,10 +591,11 @@ export async function setGameStatusInFirestore(status: GameStatus): Promise<void
 }
 
 export async function startNewRoundInFirestore(currentRound: number): Promise<void> {
+  const firestore = requireDb();
   const nextRound = currentRound + 1;
   try {
     const snap = await getDocs(
-      query(collection(db, 'participants'), where('roundNumber', '==', currentRound)),
+      query(collection(firestore, 'participants'), where('roundNumber', '==', currentRound)),
     );
 
     const signatures = new Set<string>();
@@ -572,7 +603,7 @@ export async function startNewRoundInFirestore(currentRound: number): Promise<vo
 
     for (let i = 0; i < docs.length; i += 400) {
       const chunk = docs.slice(i, i + 400);
-      const batch = writeBatch(db);
+      const batch = writeBatch(firestore);
       for (const docSnap of chunk) {
         const { cells, signature } = generateUniqueCard(signatures);
         signatures.add(signature);
@@ -588,7 +619,7 @@ export async function startNewRoundInFirestore(currentRound: number): Promise<vo
         });
       }
       if (i + 400 >= docs.length) {
-        batch.set(doc(db, 'game', 'current'), {
+        batch.set(doc(firestore, 'game', 'current'), {
           roundNumber: nextRound,
           status: 'active',
           updatedAt: serverTimestamp(),
@@ -598,7 +629,7 @@ export async function startNewRoundInFirestore(currentRound: number): Promise<vo
     }
 
     if (docs.length === 0) {
-      await setDoc(doc(db, 'game', 'current'), {
+      await setDoc(doc(firestore, 'game', 'current'), {
         roundNumber: nextRound,
         status: 'active',
         updatedAt: serverTimestamp(),
@@ -610,22 +641,23 @@ export async function startNewRoundInFirestore(currentRound: number): Promise<vo
 }
 
 export async function resetAllGameInFirestore(): Promise<void> {
+  const firestore = requireDb();
   try {
     const [pSnap, wSnap] = await Promise.all([
-      getDocs(collection(db, 'participants')),
-      getDocs(collection(db, 'winners')),
+      getDocs(collection(firestore, 'participants')),
+      getDocs(collection(firestore, 'winners')),
     ]);
 
     const allRefs = [...pSnap.docs.map((d) => d.ref), ...wSnap.docs.map((d) => d.ref)];
     for (let i = 0; i < allRefs.length; i += 400) {
-      const batch = writeBatch(db);
+      const batch = writeBatch(firestore);
       for (const ref of allRefs.slice(i, i + 400)) {
         batch.delete(ref);
       }
       await batch.commit();
     }
 
-    await setDoc(doc(db, 'game', 'current'), {
+    await setDoc(doc(firestore, 'game', 'current'), {
       roundNumber: 1,
       status: 'active',
       updatedAt: serverTimestamp(),

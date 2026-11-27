@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Check, Copy, ExternalLink, RefreshCw, ShieldAlert } from 'lucide-react';
-import { firebaseConfig } from '../firebase';
+import { firebaseConfig, isFirebaseConfigured } from '../firebase';
 
 const FIRESTORE_RULES_TEXT = `rules_version = '2';
 service cloud.firestore {
@@ -141,7 +141,8 @@ interface FirestoreSetupBannerProps {
 
 export const FirestoreSetupBanner: React.FC<FirestoreSetupBannerProps> = ({ onRetry }) => {
   const [copied, setCopied] = useState(false);
-  const rulesUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/rules`;
+  const projectLabel = firebaseConfig.projectId || 'seu-projeto-firebase';
+  const rulesUrl = `https://console.firebase.google.com/project/${projectLabel}/firestore/rules`;
 
   async function handleCopy() {
     try {
@@ -153,6 +154,35 @@ export const FirestoreSetupBanner: React.FC<FirestoreSetupBannerProps> = ({ onRe
     }
   }
 
+  if (!isFirebaseConfigured) {
+    return (
+      <div className="bg-[#FFE3EA] border-b-2 border-[#4A0D12] px-4 py-3">
+        <div className="max-w-5xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-sm text-[#2B1215]">
+            <ShieldAlert className="w-5 h-5 text-[#D62828] shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">
+                Configure as variáveis do Firebase (<span className="font-mono">VITE_FIREBASE_*</span>)
+              </p>
+              <p className="text-xs text-[#6E474B] mt-0.5">
+                Defina as credenciais do projeto Firebase no ambiente para conectar ao Firestore.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onRetry}
+            className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#FDF5EA] hover:bg-[#FFFDF9] text-[#2B1215] text-xs font-bold border-2 border-[#4A0D12] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Recarregar</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="bg-[#FFE3EA] border-b-2 border-[#4A0D12] px-4 py-3">
       <div className="max-w-5xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -160,7 +190,7 @@ export const FirestoreSetupBanner: React.FC<FirestoreSetupBannerProps> = ({ onRe
           <ShieldAlert className="w-5 h-5 text-[#D62828] shrink-0 mt-0.5" />
           <div>
             <p className="font-bold">
-              Falta publicar as regras do Firestore no projeto <span className="font-mono">{firebaseConfig.projectId}</span>
+              Falta publicar as regras do Firestore no projeto <span className="font-mono">{projectLabel}</span>
             </p>
             <p className="text-xs text-[#6E474B] mt-0.5">
               Copie as regras, cole em Firestore Database → Regras no Console do Firebase e clique em Publicar.
@@ -191,7 +221,7 @@ export const FirestoreSetupBanner: React.FC<FirestoreSetupBannerProps> = ({ onRe
           <button
             type="button"
             onClick={onRetry}
-            className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#FDF5EA] hover:bg-[#FFFDF9] text-[#2B1215] text-xs font-bold border-2 border-[#4A0D12] inline-flex items-center gap-1.5 cursor-pointer"
+            className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#FDF5EA] hover:bg-[#FFFDF9] text-[#2B1215] text-xs font-bold border-2 border-[#4A0D12] inline-flex items-center gap-1.5 cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             <span>Já publiquei</span>

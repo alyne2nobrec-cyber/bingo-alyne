@@ -1,0 +1,1758 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  FREE_CELL_INDEX,
+  countMarkedNonFree,
+  findWinningLines,
+  generateUniqueCard,
+  normalizeMarked,
+  type ClaimStatus,
+  type GameStatus,
+  type Participant,
+  type PublicGameState,
+  type RecoveryCandidate,
+  type WinnerRecord,
+  type WinningLine,
+} from '../src/shared/bingo';
+import {
+  INITIAL_QUIZ_QUESTIONS,
+  type AdminCorreioState,
+  type AdminPhotosState,
+  type AdminQuizState,
+  type CompetitionStatus,
+  type CorreioMessagePublic,
+  type CorreioRankingEntry,
+  type CorreioSettings,
+  type CorreioWinnerDeclaration,
+  type PhotoCompetitionSettings,
+  type PhotoEntryPublic,
+  type PhotoRankingEntry,
+  type PhotoWinnerDeclaration,
+  type PublicCorreioState,
+  type PublicPhotosState,
+  type PublicQuizQuestion,
+  type PublicQuizState,
+  type QuizAnswerSummary,
+  type QuizPhase,
+  type QuizQuestion,
+  type QuizRankingEntry,
+  type QuizSettings,
+  type QuizTimerDuration,
+  type SharedParticipant,
+} from '../src/shared/games';
+
+export const DATA_DIR = path.resolve(process.cwd(), 'data');
+export const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
+const STATE_FILE = path.resolve(DATA_DIR, 'alyne-games-state.json');
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+
+interface StoredParticipant extends SharedParticipant {
+  nameNormalized: string;
+  roundNumber: number;
+  card: string[];
+  cardSignature: string;
+  marked: number[];
+  claimStatus: ClaimStatus;
+  winningLine: WinningLine | null;
+  claimAt: string | null;
+  updatedAt: string;
+}
+
+interface QuizAnswerRecord {
+  questionId: string;
+  participantId: string;
+  selectedIndex: 0 | 1 | 2 | 3;
+  isCorrect: boolean;
+  pointsEarned: number;
+  answeredAtMs: number;
+}
+
+interface StoredPhotoEntry {
+  id: string;
+  participantId: string;
+  filename: string;
+  caption: string;
+  createdAt: string;
+}
+
+interface StoredCorreioMessage {
+  id: string;
+  participantId: string;
+  content: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface StoreState {
+  adminPin: { hash: string; salt: string } | null;
+  participants: Record<string, StoredParticipant>;
+  bingo: {
+    roundNumber: number;
+    status: GameStatus;
+    winners: WinnerRecord[];
+  };
+  quiz: {
+    phase: QuizPhase;
+    pausedFromPhase: 'waiting' | 'question_live' | 'question_revealed' | null;
+    remainingMsOnPause: number | null;
+    settings: QuizSettings;
+    questions: QuizQuestion[];
+    currentQuestionIndex: number;
+    questionStartedAt: number | null;
+    questionEndsAt: number | null;
+    answers: Record<string, Record<string, QuizAnswerRecord>>;
+  };
+  photos: {
+    settings: PhotoCompetitionSettings;
+    entries: StoredPhotoEntry[];
+    votes: Record<string, Record<string, number>>;
+    winnerDeclaration: PhotoWinnerDeclaration | null;
+  };
+  correio: {
+    settings: CorreioSettings;
+    messages: StoredCorreioMessage[];
+    votes: Record<string, Record<string, number>>;
+    editAuthorizedParticipantIds: string[];
+    winnerDeclaration: CorreioWinnerDeclaration | null;
+  };
+}
+
+function createDefaultState(): StoreState {
+  return {
+    adminPin: null,
+    participants: {},
+    bingo: {
+      roundNumber: 1,
+      status: 'active',
+      winners: [],
+    },
+    quiz: {
+      phase: 'waiting',
+      pausedFromPhase: null,
+      remainingMsOnPause: null,
+      settings: {
+        timerSeconds: 20,
+        speedBonusEnabled: true,
+      },
+      questions: INITIAL_QUIZ_QUESTIONS.map((q) => ({ ...q, options: [...q.options] as [string, string, string, string] })),
+      currentQuestionIndex: 0,
+      questionStartedAt: null,
+      questionEndsAt: null,
+      answers: {},
+    },
+    photos: {
+      settings: {
+        status: 'open',
+        uploadsOpen: true,
+        votingOpen: true,
+        maxPhotosPerParticipant: 5,
+        showAuthors: true,
+        showRanking: true,
+        allowVoteEdit: true,
+      },
+      entries: [],
+      votes: {},
+      winnerDeclaration: null,
+    },
+    correio: {
+      settings: {
+        status: 'open',
+        submissionsOpen: true,
+        votingOpen: true,
+        showAuthors: false,
+        showRanking: true,
+        allowVoteEdit: true,
+      },
+      messages: [],
+      votes: {},
+      editAuthorizedParticipantIds: [],
+      winnerDeclaration: null,
+    },
+  };
+}
+
+function loadStateFromDisk(): StoreState {
+  const defaults = createDefaultState();
+  try {
+    if (!fs.existsSync(STATE_FILE)) {
+      return defaults;
+    }
+    const raw = fs.readFileSync(STATE_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<StoreState>;
+    return {
+      adminPin: parsed.adminPin ?? defaults.adminPin,
+      participants: parsed.participants ?? defaults.participants,
+      bingo: {
+        ...defaults.bingo,
+        ...(parsed.bingo || {}),
+        winners: Array.isArray(parsed.bingo?.winners) ? parsed.bingo.winners : [],
+      },
+      quiz: {
+        ...defaults.quiz,
+        ...(parsed.quiz || {}),
+        settings: {
+          ...defaults.quiz.settings,
+          ...(parsed.quiz?.settings || {}),
+        },
+        questions:
+          Array.isArray(parsed.quiz?.questions) && parsed.quiz.questions.length > 0
+            ? parsed.quiz.questions
+            : defaults.quiz.questions,
+        answers: parsed.quiz?.answers ?? {},
+      },
+      photos: {
+        ...defaults.photos,
+        ...(parsed.photos || {}),
+        settings: {
+          ...defaults.photos.settings,
+          ...(parsed.photos?.settings || {}),
+        },
+        entries: Array.isArray(parsed.photos?.entries) ? parsed.photos.entries : [],
+        votes: parsed.photos?.votes ?? {},
+        winnerDeclaration: parsed.photos?.winnerDeclaration ?? null,
+      },
+      correio: {
+        ...defaults.correio,
+        ...(parsed.correio || {}),
+        settings: {
+          ...defaults.correio.settings,
+          ...(parsed.correio?.settings || {}),
+        },
+        messages: Array.isArray(parsed.correio?.messages) ? parsed.correio.messages : [],
+        votes: parsed.correio?.votes ?? {},
+        editAuthorizedParticipantIds: Array.isArray(parsed.correio?.editAuthorizedParticipantIds)
+          ? parsed.correio.editAuthorizedParticipantIds
+          : [],
+        winnerDeclaration: parsed.correio?.winnerDeclaration ?? null,
+      },
+    };
+  } catch (err) {
+    console.warn('Could not load persisted state, starting fresh:', err);
+    return defaults;
+  }
+}
+
+export const store: StoreState = loadStateFromDisk();
+
+let persistTimer: NodeJS.Timeout | null = null;
+let persistChain: Promise<void> = Promise.resolve();
+
+export function schedulePersist(): void {
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    const snapshot = JSON.stringify(store);
+    persistChain = persistChain
+      .then(async () => {
+        const tmpFile = `${STATE_FILE}.tmp`;
+        await fs.promises.writeFile(tmpFile, snapshot, 'utf8');
+        await fs.promises.rename(tmpFile, STATE_FILE);
+      })
+      .catch((err) => {
+        console.error('Failed to persist store:', err);
+      });
+  }, 80);
+}
+
+function normalizeGuestName(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function createId(): string {
+  return crypto.randomUUID();
+}
+
+function generateRecoveryCode(existingCodes: Set<string>): string {
+  for (let i = 0; i < 50; i += 1) {
+    const code = `ALY-${Math.floor(100 + Math.random() * 900)}`;
+    if (!existingCodes.has(code)) return code;
+  }
+  return `ALY-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+}
+
+function toBingoParticipant(p: StoredParticipant): Participant {
+  const marked = normalizeMarked(p.marked);
+  return {
+    id: p.id,
+    roundNumber: p.roundNumber,
+    name: p.name,
+    recoveryCode: p.recoveryCode,
+    card: p.card,
+    marked,
+    markedCount: countMarkedNonFree(marked),
+    claimStatus: p.claimStatus,
+    winningLine: p.winningLine,
+    claimAt: p.claimAt,
+    createdAt: p.createdAt,
+    updatedAt: p.updatedAt,
+  };
+}
+
+/* ============================================================================
+ * ADMIN PIN FALLBACK (WHEN FIRESTORE IS NOT CONFIGURED)
+ * ============================================================================ */
+
+export function getLocalAdminPin(): { hash: string; salt: string } | null {
+  return store.adminPin;
+}
+
+export function setLocalAdminPin(hash: string, salt: string): void {
+  store.adminPin = { hash, salt };
+  schedulePersist();
+}
+
+/* ============================================================================
+ * SHARED PARTICIPANTS + SERVER-BACKED BINGO FALLBACK
+ * ============================================================================ */
+
+export function syncParticipantRecord(input: {
+  id: string;
+  name: string;
+  recoveryCode: string;
+  createdAt?: string;
+}): SharedParticipant {
+  const cleanId = input.id.trim();
+  const cleanName = input.name.trim().replace(/\s+/g, ' ').slice(0, 40);
+  const cleanCode = input.recoveryCode.trim().toUpperCase().slice(0, 16);
+
+  if (!cleanId || cleanId.length < 4 || !/^[a-zA-Z0-9_-]+$/.test(cleanId)) {
+    throw new Error('Identificação de participante inválida.');
+  }
+  if (cleanName.length < 2) {
+    throw new Error('Nome inválido.');
+  }
+
+  const existing = store.participants[cleanId];
+  if (existing) {
+    if (existing.name !== cleanName || existing.recoveryCode !== cleanCode) {
+      existing.name = cleanName;
+      existing.nameNormalized = normalizeGuestName(cleanName);
+      existing.recoveryCode = cleanCode || existing.recoveryCode;
+      existing.updatedAt = new Date().toISOString();
+      schedulePersist();
+    }
+    return {
+      id: existing.id,
+      name: existing.name,
+      recoveryCode: existing.recoveryCode,
+      createdAt: existing.createdAt,
+    };
+  }
+
+  const now = new Date().toISOString();
+  const existingSignatures = new Set(
+    Object.values(store.participants).map((p) => p.cardSignature),
+  );
+  const { cells, signature } = generateUniqueCard(existingSignatures);
+  const created: StoredParticipant = {
+    id: cleanId,
+    name: cleanName,
+    nameNormalized: normalizeGuestName(cleanName),
+    recoveryCode:
+      cleanCode ||
+      generateRecoveryCode(new Set(Object.values(store.participants).map((p) => p.recoveryCode))),
+    roundNumber: store.bingo.roundNumber,
+    card: cells,
+    cardSignature: signature,
+    marked: [FREE_CELL_INDEX],
+    claimStatus: 'none',
+    winningLine: null,
+    claimAt: null,
+    createdAt: input.createdAt || now,
+    updatedAt: now,
+  };
+  store.participants[cleanId] = created;
+  schedulePersist();
+
+  return {
+    id: created.id,
+    name: created.name,
+    recoveryCode: created.recoveryCode,
+    createdAt: created.createdAt,
+  };
+}
+
+export function getParticipantById(id: string): StoredParticipant | null {
+  return store.participants[id] ?? null;
+}
+
+export function joinLocalParticipant(
+  rawName: string,
+  forceNew = false,
+): {
+  needsRecoveryConfirmation?: boolean;
+  matches?: RecoveryCandidate[];
+  participant?: Participant;
+} {
+  const cleanName = rawName.trim().replace(/\s+/g, ' ');
+  if (cleanName.length < 2 || cleanName.length > 40) {
+    throw new Error('Digite seu nome com pelo menos 2 letras (máximo 40 caracteres).');
+  }
+
+  const normalized = normalizeGuestName(cleanName);
+  const all = Object.values(store.participants);
+
+  if (!forceNew) {
+    const matches = all
+      .filter((p) => p.nameNormalized === normalized)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        recoveryCode: p.recoveryCode,
+        markedCount: countMarkedNonFree(p.marked),
+        createdAt: p.createdAt,
+      }));
+    if (matches.length > 0) {
+      return { needsRecoveryConfirmation: true, matches };
+    }
+  }
+
+  const existingSignatures = new Set(all.map((p) => p.cardSignature));
+  const existingCodes = new Set(all.map((p) => p.recoveryCode));
+  const { cells, signature } = generateUniqueCard(existingSignatures);
+  const id = createId();
+  const now = new Date().toISOString();
+
+  const created: StoredParticipant = {
+    id,
+    name: cleanName,
+    nameNormalized: normalized,
+    recoveryCode: generateRecoveryCode(existingCodes),
+    roundNumber: store.bingo.roundNumber,
+    card: cells,
+    cardSignature: signature,
+    marked: [FREE_CELL_INDEX],
+    claimStatus: 'none',
+    winningLine: null,
+    claimAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  store.participants[id] = created;
+  schedulePersist();
+
+  return { participant: toBingoParticipant(created) };
+}
+
+export function lookupLocalParticipantByCode(code: string): Participant {
+  const clean = code.trim().toUpperCase();
+  if (!clean) {
+    throw new Error('Informe o código da cartela.');
+  }
+  const found = Object.values(store.participants).find(
+    (p) => p.recoveryCode.toUpperCase() === clean,
+  );
+  if (!found) {
+    throw new Error('Nenhuma cartela encontrada com esse código.');
+  }
+  return toBingoParticipant(found);
+}
+
+export function getLocalPublicGameState(): PublicGameState {
+  const roundParticipants = Object.values(store.participants).filter(
+    (p) => p.roundNumber === store.bingo.roundNumber,
+  );
+  const pendingClaimsCount = roundParticipants.filter((p) => p.claimStatus === 'pending').length;
+  return {
+    roundNumber: store.bingo.roundNumber,
+    status: store.bingo.status,
+    participantCount: roundParticipants.length,
+    pendingClaimsCount,
+    winners: store.bingo.winners,
+    latestWinner: store.bingo.winners[0] ?? null,
+  };
+}
+
+export function getLocalBingoParticipant(id: string): Participant | null {
+  const p = store.participants[id];
+  return p ? toBingoParticipant(p) : null;
+}
+
+export function listLocalBingoParticipants(): Participant[] {
+  const priority: Record<ClaimStatus, number> = {
+    pending: 0,
+    validated: 1,
+    none: 2,
+    rejected: 3,
+  };
+  return Object.values(store.participants)
+    .filter((p) => p.roundNumber === store.bingo.roundNumber)
+    .map(toBingoParticipant)
+    .sort((a, b) => {
+      const diff = priority[a.claimStatus] - priority[b.claimStatus];
+      if (diff !== 0) return diff;
+      if (a.claimAt && b.claimAt) return b.claimAt.localeCompare(a.claimAt);
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+}
+
+export function toggleLocalBingoCell(participantId: string, index: number): Participant {
+  const p = store.participants[participantId];
+  if (!p) throw new Error('Participante não encontrado.');
+  if (store.bingo.status === 'closed') {
+    throw new Error('Esta rodada do bingo já foi encerrada pela organização.');
+  }
+  if (!Number.isInteger(index) || index < 0 || index >= 25 || index === FREE_CELL_INDEX) {
+    return toBingoParticipant(p);
+  }
+  const set = new Set(p.marked);
+  if (set.has(index)) {
+    set.delete(index);
+  } else {
+    set.add(index);
+  }
+  p.marked = normalizeMarked(Array.from(set));
+  const lines = findWinningLines(p.marked);
+  if (p.claimStatus === 'rejected' || (p.claimStatus === 'pending' && lines.length === 0)) {
+    p.claimStatus = 'none';
+    p.winningLine = null;
+    p.claimAt = null;
+  }
+  p.updatedAt = new Date().toISOString();
+  schedulePersist();
+  return toBingoParticipant(p);
+}
+
+export function claimLocalBingo(participantId: string): {
+  participant: Participant;
+  winningLines: WinningLine[];
+} {
+  const p = store.participants[participantId];
+  if (!p) throw new Error('Participante não encontrado.');
+  if (store.bingo.status === 'closed') {
+    throw new Error('Esta rodada do bingo já foi encerrada.');
+  }
+  const lines = findWinningLines(p.marked);
+  if (lines.length === 0) {
+    throw new Error('Complete uma linha, coluna ou diagonal antes de gritar Bingo!');
+  }
+  p.claimStatus = 'pending';
+  p.winningLine = lines[0];
+  p.claimAt = new Date().toISOString();
+  p.updatedAt = p.claimAt;
+  schedulePersist();
+  return { participant: toBingoParticipant(p), winningLines: lines };
+}
+
+export function validateLocalBingoWinner(participantId: string): WinnerRecord {
+  const p = store.participants[participantId];
+  if (!p) throw new Error('Participante não encontrado.');
+  const lines = findWinningLines(p.marked);
+  const chosenLine = p.winningLine || lines[0];
+  if (!chosenLine) {
+    throw new Error('Esta cartela ainda não possui uma linha, coluna ou diagonal completa.');
+  }
+  p.claimStatus = 'validated';
+  p.winningLine = chosenLine;
+  p.updatedAt = new Date().toISOString();
+
+  const winner: WinnerRecord = {
+    id: createId(),
+    roundNumber: p.roundNumber,
+    participantId: p.id,
+    participantName: p.name,
+    winningLineLabel: chosenLine.label,
+    winningLineIndices: chosenLine.indices,
+    card: p.card,
+    marked: normalizeMarked(p.marked),
+    validatedAt: new Date().toISOString(),
+  };
+  store.bingo.winners.unshift(winner);
+  schedulePersist();
+  return winner;
+}
+
+export function rejectLocalBingoClaim(participantId: string): void {
+  const p = store.participants[participantId];
+  if (!p) throw new Error('Participante não encontrado.');
+  p.claimStatus = 'rejected';
+  p.updatedAt = new Date().toISOString();
+  schedulePersist();
+}
+
+export function setLocalBingoStatus(status: GameStatus): void {
+  store.bingo.status = status;
+  schedulePersist();
+}
+
+export function startLocalNewRound(): void {
+  const nextRound = store.bingo.roundNumber + 1;
+  store.bingo.roundNumber = nextRound;
+  store.bingo.status = 'active';
+  const signatures = new Set<string>();
+  const now = new Date().toISOString();
+  for (const p of Object.values(store.participants)) {
+    const { cells, signature } = generateUniqueCard(signatures);
+    signatures.add(signature);
+    p.roundNumber = nextRound;
+    p.card = cells;
+    p.cardSignature = signature;
+    p.marked = [FREE_CELL_INDEX];
+    p.claimStatus = 'none';
+    p.winningLine = null;
+    p.claimAt = null;
+    p.updatedAt = now;
+  }
+  schedulePersist();
+}
+
+export function resetLocalBingo(): void {
+  store.bingo.roundNumber = 1;
+  store.bingo.status = 'active';
+  store.bingo.winners = [];
+  const signatures = new Set<string>();
+  const now = new Date().toISOString();
+  for (const p of Object.values(store.participants)) {
+    const { cells, signature } = generateUniqueCard(signatures);
+    signatures.add(signature);
+    p.roundNumber = 1;
+    p.card = cells;
+    p.cardSignature = signature;
+    p.marked = [FREE_CELL_INDEX];
+    p.claimStatus = 'none';
+    p.winningLine = null;
+    p.claimAt = null;
+    p.updatedAt = now;
+  }
+  schedulePersist();
+}
+
+/* ============================================================================
+ * QUIZ AO VIVO ENGINE
+ * ============================================================================ */
+
+export function reconcileQuizTimer(): boolean {
+  if (
+    store.quiz.phase === 'question_live' &&
+    store.quiz.questionEndsAt !== null &&
+    Date.now() >= store.quiz.questionEndsAt
+  ) {
+    store.quiz.phase = 'question_revealed';
+    schedulePersist();
+    return true;
+  }
+  return false;
+}
+
+export function computeQuizRanking(): QuizRankingEntry[] {
+  const scoreMap = new Map<
+    string,
+    { score: number; correctCount: number; answeredCount: number }
+  >();
+
+  for (const qAnswers of Object.values(store.quiz.answers)) {
+    for (const ans of Object.values(qAnswers)) {
+      const current = scoreMap.get(ans.participantId) ?? {
+        score: 0,
+        correctCount: 0,
+        answeredCount: 0,
+      };
+      current.score += ans.pointsEarned;
+      current.answeredCount += 1;
+      if (ans.isCorrect) current.correctCount += 1;
+      scoreMap.set(ans.participantId, current);
+    }
+  }
+
+  const entries: Omit<QuizRankingEntry, 'rank'>[] = [];
+  for (const [participantId, stats] of scoreMap.entries()) {
+    const p = store.participants[participantId];
+    if (!p) continue;
+    entries.push({
+      participantId,
+      name: p.name,
+      score: stats.score,
+      correctCount: stats.correctCount,
+      answeredCount: stats.answeredCount,
+    });
+  }
+
+  entries.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (b.correctCount !== a.correctCount) return b.correctCount - a.correctCount;
+    return a.name.localeCompare(b.name, 'pt-BR');
+  });
+
+  return entries.map((item, idx) => ({
+    ...item,
+    rank: idx + 1,
+  }));
+}
+
+export function getPublicQuizState(
+  participantId: string | null,
+  connectedParticipantIds: Set<string>,
+): PublicQuizState {
+  reconcileQuizTimer();
+  const q = store.quiz.questions[store.quiz.currentQuestionIndex] ?? null;
+  const includeCorrect =
+    store.quiz.phase === 'question_revealed' || store.quiz.phase === 'finished';
+
+  const currentQuestion: PublicQuizQuestion | null = q
+    ? {
+        id: q.id,
+        prompt: q.prompt,
+        options: q.options,
+        isExample: q.isExample,
+        funFact: includeCorrect ? q.funFact : undefined,
+        correctIndex: includeCorrect ? q.correctIndex : undefined,
+      }
+    : null;
+
+  const qAnswers = q ? store.quiz.answers[q.id] ?? {} : {};
+  const counts: [number, number, number, number] = [0, 0, 0, 0];
+  let totalAnswers = 0;
+  for (const ans of Object.values(qAnswers)) {
+    totalAnswers += 1;
+    if (ans.selectedIndex >= 0 && ans.selectedIndex <= 3) {
+      counts[ans.selectedIndex] += 1;
+    }
+  }
+
+  let myAnswer: QuizAnswerSummary | null = null;
+  if (participantId && q && qAnswers[participantId]) {
+    const mine = qAnswers[participantId];
+    myAnswer = {
+      questionId: mine.questionId,
+      selectedIndex: mine.selectedIndex,
+      isCorrect: includeCorrect ? mine.isCorrect : false,
+      pointsEarned: includeCorrect ? mine.pointsEarned : 0,
+      answeredAtMs: mine.answeredAtMs,
+    };
+  }
+
+  return {
+    phase: store.quiz.phase,
+    settings: store.quiz.settings,
+    totalQuestions: store.quiz.questions.length,
+    currentQuestionIndex: store.quiz.currentQuestionIndex,
+    currentQuestion,
+    questionStartedAt: store.quiz.questionStartedAt,
+    questionEndsAt: store.quiz.questionEndsAt,
+    serverNow: Date.now(),
+    connectedCount: connectedParticipantIds.size,
+    questionStats: {
+      totalAnswers,
+      countsByOption: counts,
+    },
+    ranking: computeQuizRanking(),
+    myAnswer,
+  };
+}
+
+export function getAdminQuizState(connectedParticipantIds: Set<string>): AdminQuizState {
+  const base = getPublicQuizState(null, connectedParticipantIds);
+  const connectedParticipants = Array.from(connectedParticipantIds)
+    .map((id) => store.participants[id])
+    .filter((p): p is StoredParticipant => Boolean(p))
+    .map((p) => ({ id: p.id, name: p.name, recoveryCode: p.recoveryCode }));
+
+  return {
+    ...base,
+    questions: store.quiz.questions,
+    connectedParticipants,
+  };
+}
+
+export function submitQuizAnswer(participantId: string, selectedIndex: number): QuizAnswerSummary {
+  reconcileQuizTimer();
+  const p = store.participants[participantId];
+  if (!p) {
+    throw new Error('Identifique-se antes de responder ao Quiz.');
+  }
+  if (store.quiz.phase !== 'question_live') {
+    throw new Error('Nenhuma pergunta está aberta para respostas neste momento.');
+  }
+  const q = store.quiz.questions[store.quiz.currentQuestionIndex];
+  if (!q) {
+    throw new Error('Pergunta atual não encontrada.');
+  }
+  if (!Number.isInteger(selectedIndex) || selectedIndex < 0 || selectedIndex > 3) {
+    throw new Error('Alternativa inválida.');
+  }
+
+  const now = Date.now();
+  const endsAt = store.quiz.questionEndsAt ?? now;
+  if (now > endsAt + 400) {
+    reconcileQuizTimer();
+    throw new Error('Tempo esgotado! As respostas para esta pergunta já foram bloqueadas.');
+  }
+
+  if (!store.quiz.answers[q.id]) {
+    store.quiz.answers[q.id] = {};
+  }
+  if (store.quiz.answers[q.id][participantId]) {
+    throw new Error('Você já enviou sua resposta para esta pergunta.');
+  }
+
+  const isCorrect = selectedIndex === q.correctIndex;
+  let pointsEarned = 0;
+  if (isCorrect) {
+    pointsEarned = 100;
+    if (store.quiz.settings.speedBonusEnabled && store.quiz.questionStartedAt !== null) {
+      const totalMs = Math.max(1000, store.quiz.settings.timerSeconds * 1000);
+      const remainingMs = Math.max(0, endsAt - now);
+      const speedBonus = Math.round(50 * (remainingMs / totalMs));
+      pointsEarned += speedBonus;
+    }
+  }
+
+  const record: QuizAnswerRecord = {
+    questionId: q.id,
+    participantId,
+    selectedIndex: selectedIndex as 0 | 1 | 2 | 3,
+    isCorrect,
+    pointsEarned,
+    answeredAtMs: now,
+  };
+  store.quiz.answers[q.id][participantId] = record;
+  schedulePersist();
+
+  return {
+    questionId: q.id,
+    selectedIndex: record.selectedIndex,
+    isCorrect: false,
+    pointsEarned: 0,
+    answeredAtMs: now,
+  };
+}
+
+export function updateQuizSettings(input: Partial<QuizSettings>): QuizSettings {
+  if (input.timerSeconds !== undefined) {
+    const allowed: QuizTimerDuration[] = [10, 15, 20, 30];
+    if (!allowed.includes(input.timerSeconds)) {
+      throw new Error('Tempo permitido: 10, 15, 20 ou 30 segundos.');
+    }
+    store.quiz.settings.timerSeconds = input.timerSeconds;
+  }
+  if (typeof input.speedBonusEnabled === 'boolean') {
+    store.quiz.settings.speedBonusEnabled = input.speedBonusEnabled;
+  }
+  schedulePersist();
+  return store.quiz.settings;
+}
+
+export function createQuizQuestion(input: {
+  prompt: string;
+  options: [string, string, string, string];
+  correctIndex: number;
+  funFact?: string;
+}): QuizQuestion {
+  const prompt = input.prompt.trim();
+  if (prompt.length < 4 || prompt.length > 260) {
+    throw new Error('A pergunta deve ter entre 4 e 260 caracteres.');
+  }
+  if (!Array.isArray(input.options) || input.options.length !== 4) {
+    throw new Error('Informe exatamente 4 alternativas (A, B, C, D).');
+  }
+  const cleanOptions = input.options.map((o) => String(o || '').trim()) as [
+    string,
+    string,
+    string,
+    string,
+  ];
+  if (cleanOptions.some((o) => o.length < 1 || o.length > 160)) {
+    throw new Error('Todas as 4 alternativas devem ser preenchidas (até 160 caracteres).');
+  }
+  if (!Number.isInteger(input.correctIndex) || input.correctIndex < 0 || input.correctIndex > 3) {
+    throw new Error('Selecione qual alternativa é a correta.');
+  }
+
+  const question: QuizQuestion = {
+    id: `q-${createId().slice(0, 8)}`,
+    prompt,
+    options: cleanOptions,
+    correctIndex: input.correctIndex as 0 | 1 | 2 | 3,
+    isExample: false,
+    funFact: input.funFact?.trim().slice(0, 200) || undefined,
+  };
+  store.quiz.questions.push(question);
+  schedulePersist();
+  return question;
+}
+
+export function updateQuizQuestion(
+  questionId: string,
+  input: {
+    prompt: string;
+    options: [string, string, string, string];
+    correctIndex: number;
+    funFact?: string;
+  },
+): QuizQuestion {
+  const idx = store.quiz.questions.findIndex((q) => q.id === questionId);
+  if (idx === -1) throw new Error('Pergunta não encontrada.');
+
+  const prompt = input.prompt.trim();
+  if (prompt.length < 4 || prompt.length > 260) {
+    throw new Error('A pergunta deve ter entre 4 e 260 caracteres.');
+  }
+  if (!Array.isArray(input.options) || input.options.length !== 4) {
+    throw new Error('Informe exatamente 4 alternativas.');
+  }
+  const cleanOptions = input.options.map((o) => String(o || '').trim()) as [
+    string,
+    string,
+    string,
+    string,
+  ];
+  if (cleanOptions.some((o) => o.length < 1 || o.length > 160)) {
+    throw new Error('Todas as 4 alternativas devem ser preenchidas.');
+  }
+  if (!Number.isInteger(input.correctIndex) || input.correctIndex < 0 || input.correctIndex > 3) {
+    throw new Error('Selecione a alternativa correta.');
+  }
+
+  const updated: QuizQuestion = {
+    ...store.quiz.questions[idx],
+    prompt,
+    options: cleanOptions,
+    correctIndex: input.correctIndex as 0 | 1 | 2 | 3,
+    isExample: false,
+    funFact: input.funFact?.trim().slice(0, 200) || undefined,
+  };
+  store.quiz.questions[idx] = updated;
+  schedulePersist();
+  return updated;
+}
+
+export function deleteQuizQuestion(questionId: string): void {
+  if (store.quiz.questions.length <= 1) {
+    throw new Error('O Quiz precisa ter pelo menos 1 pergunta cadastrada.');
+  }
+  const idx = store.quiz.questions.findIndex((q) => q.id === questionId);
+  if (idx === -1) throw new Error('Pergunta não encontrada.');
+  store.quiz.questions.splice(idx, 1);
+  delete store.quiz.answers[questionId];
+  if (store.quiz.currentQuestionIndex >= store.quiz.questions.length) {
+    store.quiz.currentQuestionIndex = Math.max(0, store.quiz.questions.length - 1);
+  }
+  schedulePersist();
+}
+
+export function controlQuiz(
+  action:
+    | 'start_quiz'
+    | 'start_question'
+    | 'end_question'
+    | 'next_question'
+    | 'pause'
+    | 'resume'
+    | 'finish'
+    | 'reset',
+  questionIndex?: number,
+): void {
+  const total = store.quiz.questions.length;
+  if (total === 0) throw new Error('Cadastre perguntas antes de iniciar o Quiz.');
+
+  const now = Date.now();
+  const durationMs = store.quiz.settings.timerSeconds * 1000;
+
+  switch (action) {
+    case 'start_quiz': {
+      store.quiz.currentQuestionIndex = 0;
+      store.quiz.phase = 'question_live';
+      store.quiz.pausedFromPhase = null;
+      store.quiz.remainingMsOnPause = null;
+      store.quiz.questionStartedAt = now;
+      store.quiz.questionEndsAt = now + durationMs;
+      break;
+    }
+    case 'start_question': {
+      const targetIdx =
+        typeof questionIndex === 'number' && questionIndex >= 0 && questionIndex < total
+          ? questionIndex
+          : store.quiz.currentQuestionIndex;
+      store.quiz.currentQuestionIndex = targetIdx;
+      store.quiz.phase = 'question_live';
+      store.quiz.pausedFromPhase = null;
+      store.quiz.remainingMsOnPause = null;
+      store.quiz.questionStartedAt = now;
+      store.quiz.questionEndsAt = now + durationMs;
+      break;
+    }
+    case 'end_question': {
+      if (store.quiz.phase === 'question_live' || store.quiz.phase === 'paused') {
+        store.quiz.phase = 'question_revealed';
+        store.quiz.pausedFromPhase = null;
+        store.quiz.remainingMsOnPause = null;
+      }
+      break;
+    }
+    case 'next_question': {
+      const nextIdx = store.quiz.currentQuestionIndex + 1;
+      if (nextIdx >= total) {
+        store.quiz.phase = 'finished';
+        store.quiz.questionStartedAt = null;
+        store.quiz.questionEndsAt = null;
+      } else {
+        store.quiz.currentQuestionIndex = nextIdx;
+        store.quiz.phase = 'question_live';
+        store.quiz.pausedFromPhase = null;
+        store.quiz.remainingMsOnPause = null;
+        store.quiz.questionStartedAt = now;
+        store.quiz.questionEndsAt = now + durationMs;
+      }
+      break;
+    }
+    case 'pause': {
+      if (store.quiz.phase === 'paused' || store.quiz.phase === 'finished') break;
+      store.quiz.pausedFromPhase = store.quiz.phase;
+      if (store.quiz.phase === 'question_live' && store.quiz.questionEndsAt !== null) {
+        store.quiz.remainingMsOnPause = Math.max(1000, store.quiz.questionEndsAt - now);
+      } else {
+        store.quiz.remainingMsOnPause = null;
+      }
+      store.quiz.phase = 'paused';
+      break;
+    }
+    case 'resume': {
+      if (store.quiz.phase !== 'paused') break;
+      const prev = store.quiz.pausedFromPhase || 'waiting';
+      store.quiz.phase = prev;
+      if (prev === 'question_live') {
+        const rem = store.quiz.remainingMsOnPause ?? durationMs;
+        store.quiz.questionStartedAt = now - Math.max(0, durationMs - rem);
+        store.quiz.questionEndsAt = now + rem;
+      }
+      store.quiz.pausedFromPhase = null;
+      store.quiz.remainingMsOnPause = null;
+      break;
+    }
+    case 'finish': {
+      store.quiz.phase = 'finished';
+      store.quiz.pausedFromPhase = null;
+      store.quiz.remainingMsOnPause = null;
+      break;
+    }
+    case 'reset': {
+      store.quiz.phase = 'waiting';
+      store.quiz.pausedFromPhase = null;
+      store.quiz.remainingMsOnPause = null;
+      store.quiz.currentQuestionIndex = 0;
+      store.quiz.questionStartedAt = null;
+      store.quiz.questionEndsAt = null;
+      store.quiz.answers = {};
+      break;
+    }
+  }
+  schedulePersist();
+}
+
+/* ============================================================================
+ * CLICK & AWARDS — COMPETIÇÃO DE FOTOS
+ * ============================================================================ */
+
+const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
+
+function detectImageExtension(buf: Buffer): 'jpg' | 'png' | 'webp' | null {
+  if (buf.length < 12) return null;
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg';
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return 'png';
+  }
+  // WebP: RIFF....WEBP
+  if (
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'webp';
+  }
+  return null;
+}
+
+export function computePhotoRanking(): PhotoRankingEntry[] {
+  const byParticipant = new Map<
+    string,
+    {
+      participantId: string;
+      participantName: string;
+      totalScore: number;
+      totalVotes: number;
+      bestPhotoScore: number;
+      photos: Array<{
+        photoId: string;
+        imageUrl: string;
+        caption: string;
+        score: number;
+        voteCount: number;
+      }>;
+    }
+  >();
+
+  for (const entry of store.photos.entries) {
+    const p = store.participants[entry.participantId];
+    if (!p) continue;
+    const photoVotes = Object.values(store.photos.votes[entry.id] ?? {});
+    const photoScore = photoVotes.reduce((sum, v) => sum + v, 0);
+
+    const record = byParticipant.get(entry.participantId) ?? {
+      participantId: entry.participantId,
+      participantName: p.name,
+      totalScore: 0,
+      totalVotes: 0,
+      bestPhotoScore: 0,
+      photos: [],
+    };
+    record.totalScore += photoScore;
+    record.totalVotes += photoVotes.length;
+    record.bestPhotoScore = Math.max(record.bestPhotoScore, photoScore);
+    record.photos.push({
+      photoId: entry.id,
+      imageUrl: `/api/photos/image/${entry.filename}`,
+      caption: entry.caption,
+      score: photoScore,
+      voteCount: photoVotes.length,
+    });
+    byParticipant.set(entry.participantId, record);
+  }
+
+  const list = Array.from(byParticipant.values());
+  for (const item of list) {
+    item.photos.sort((a, b) => b.score - a.score);
+  }
+
+  list.sort((a, b) => {
+    if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
+    if (b.bestPhotoScore !== a.bestPhotoScore) return b.bestPhotoScore - a.bestPhotoScore;
+    return a.participantName.localeCompare(b.participantName, 'pt-BR');
+  });
+
+  return list.map((item, idx) => ({
+    rank: idx + 1,
+    participantId: item.participantId,
+    participantName: item.participantName,
+    photoCount: item.photos.length,
+    totalScore: item.totalScore,
+    totalVotes: item.totalVotes,
+    bestPhotoScore: item.bestPhotoScore,
+    photos: item.photos,
+  }));
+}
+
+export function getPublicPhotosState(participantId: string | null): PublicPhotosState {
+  const { settings } = store.photos;
+  const isClosedOrDeclared =
+    settings.status === 'closed' || store.photos.winnerDeclaration !== null;
+  const exposeAuthors = settings.showAuthors || isClosedOrDeclared;
+  const exposeScores = settings.showRanking || isClosedOrDeclared;
+
+  let totalVotesCount = 0;
+  const photos: PhotoEntryPublic[] = store.photos.entries
+    .slice()
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((entry) => {
+      const voteMap = store.photos.votes[entry.id] ?? {};
+      const values = Object.values(voteMap);
+      totalVotesCount += values.length;
+      const totalScore = values.reduce((sum, v) => sum + v, 0);
+      const author = store.participants[entry.participantId];
+      const isMine = participantId === entry.participantId;
+      const myVote = participantId && voteMap[participantId] ? voteMap[participantId] : null;
+
+      return {
+        id: entry.id,
+        participantId: entry.participantId,
+        authorName: exposeAuthors || isMine ? author?.name ?? 'Convidado' : null,
+        imageUrl: `/api/photos/image/${entry.filename}`,
+        caption: entry.caption,
+        createdAt: entry.createdAt,
+        totalScore: exposeScores ? totalScore : null,
+        voteCount: exposeScores ? values.length : null,
+        myVote,
+        isMine,
+      };
+    });
+
+  const myPhotoCount = participantId
+    ? store.photos.entries.filter((e) => e.participantId === participantId).length
+    : 0;
+
+  return {
+    settings,
+    photos,
+    myPhotoCount,
+    totalPhotosCount: store.photos.entries.length,
+    totalVotesCount,
+    ranking: exposeScores ? computePhotoRanking() : null,
+    winnerDeclaration: store.photos.winnerDeclaration,
+  };
+}
+
+export function getAdminPhotosState(): AdminPhotosState {
+  const { settings } = store.photos;
+  let totalVotesCount = 0;
+  const photos: PhotoEntryPublic[] = store.photos.entries
+    .slice()
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((entry) => {
+      const voteMap = store.photos.votes[entry.id] ?? {};
+      const values = Object.values(voteMap);
+      totalVotesCount += values.length;
+      const totalScore = values.reduce((sum, v) => sum + v, 0);
+      const author = store.participants[entry.participantId];
+      return {
+        id: entry.id,
+        participantId: entry.participantId,
+        authorName: author?.name ?? 'Convidado',
+        imageUrl: `/api/photos/image/${entry.filename}`,
+        caption: entry.caption,
+        createdAt: entry.createdAt,
+        totalScore,
+        voteCount: values.length,
+        myVote: null,
+        isMine: false,
+      };
+    });
+
+  return {
+    settings,
+    photos,
+    myPhotoCount: 0,
+    totalPhotosCount: store.photos.entries.length,
+    totalVotesCount,
+    ranking: computePhotoRanking(),
+    winnerDeclaration: store.photos.winnerDeclaration,
+  };
+}
+
+export async function uploadPhotoEntry(input: {
+  participantId: string;
+  imageDataBase64: string;
+  caption?: string;
+}): Promise<PhotoEntryPublic> {
+  const p = store.participants[input.participantId];
+  if (!p) {
+    throw new Error('Identifique-se antes de enviar uma foto.');
+  }
+  const { settings } = store.photos;
+  if (settings.status !== 'open' || !settings.uploadsOpen) {
+    throw new Error('O envio de fotos está bloqueado pela organização no momento.');
+  }
+
+  const currentCount = store.photos.entries.filter(
+    (e) => e.participantId === input.participantId,
+  ).length;
+  if (currentCount >= settings.maxPhotosPerParticipant) {
+    throw new Error(
+      `Você já atingiu seu limite de ${settings.maxPhotosPerParticipant} fotos. Agora é torcer pela votação!`,
+    );
+  }
+
+  const raw = input.imageDataBase64.trim();
+  const base64Payload = raw.includes(',') ? raw.split(',')[1] : raw;
+  if (!base64Payload) {
+    throw new Error('Selecione uma imagem válida.');
+  }
+
+  const buf = Buffer.from(base64Payload, 'base64');
+  if (buf.length === 0 || buf.length > MAX_PHOTO_BYTES) {
+    throw new Error('A imagem deve ter no máximo 8 MB.');
+  }
+
+  const ext = detectImageExtension(buf);
+  if (!ext) {
+    throw new Error('Formato não suportado. Envie uma foto JPG, PNG ou WebP.');
+  }
+
+  const id = `ph-${createId()}`;
+  const filename = `${id}.${ext}`;
+  const filePath = path.resolve(UPLOADS_DIR, filename);
+  if (!filePath.startsWith(UPLOADS_DIR + path.sep)) {
+    throw new Error('Caminho de arquivo inválido.');
+  }
+
+  await fs.promises.writeFile(filePath, buf);
+
+  const entry: StoredPhotoEntry = {
+    id,
+    participantId: input.participantId,
+    filename,
+    caption: (input.caption || '').trim().slice(0, 140),
+    createdAt: new Date().toISOString(),
+  };
+  store.photos.entries.push(entry);
+  store.photos.votes[id] = {};
+  schedulePersist();
+
+  return {
+    id: entry.id,
+    participantId: entry.participantId,
+    authorName: p.name,
+    imageUrl: `/api/photos/image/${entry.filename}`,
+    caption: entry.caption,
+    createdAt: entry.createdAt,
+    totalScore: 0,
+    voteCount: 0,
+    myVote: null,
+    isMine: true,
+  };
+}
+
+export function voteOnPhoto(
+  participantId: string,
+  photoId: string,
+  score: number,
+): void {
+  const p = store.participants[participantId];
+  if (!p) throw new Error('Identifique-se antes de votar.');
+
+  const { settings } = store.photos;
+  if (settings.status !== 'open' || !settings.votingOpen) {
+    throw new Error('A votação de fotos está encerrada ou pausada.');
+  }
+
+  const photo = store.photos.entries.find((e) => e.id === photoId);
+  if (!photo) throw new Error('Foto não encontrada.');
+  if (photo.participantId === participantId) {
+    throw new Error('Você não pode votar na sua própria foto.');
+  }
+  if (!Number.isInteger(score) || score < 1 || score > 10) {
+    throw new Error('A nota deve ser um número inteiro de 1 a 10.');
+  }
+
+  if (!store.photos.votes[photoId]) {
+    store.photos.votes[photoId] = {};
+  }
+  const existingVote = store.photos.votes[photoId][participantId];
+  if (existingVote !== undefined && !settings.allowVoteEdit) {
+    throw new Error('Você já votou nesta foto e a alteração de nota está desativada.');
+  }
+
+  store.photos.votes[photoId][participantId] = score;
+  schedulePersist();
+}
+
+export function updatePhotoSettings(
+  input: Partial<PhotoCompetitionSettings>,
+): PhotoCompetitionSettings {
+  const s = store.photos.settings;
+  if (input.status === 'open' || input.status === 'closed') {
+    s.status = input.status;
+    if (input.status === 'open') {
+      store.photos.winnerDeclaration = null;
+    }
+  }
+  if (typeof input.uploadsOpen === 'boolean') s.uploadsOpen = input.uploadsOpen;
+  if (typeof input.votingOpen === 'boolean') s.votingOpen = input.votingOpen;
+  if (
+    typeof input.maxPhotosPerParticipant === 'number' &&
+    Number.isInteger(input.maxPhotosPerParticipant) &&
+    input.maxPhotosPerParticipant >= 1 &&
+    input.maxPhotosPerParticipant <= 20
+  ) {
+    s.maxPhotosPerParticipant = input.maxPhotosPerParticipant;
+  }
+  if (typeof input.showAuthors === 'boolean') s.showAuthors = input.showAuthors;
+  if (typeof input.showRanking === 'boolean') s.showRanking = input.showRanking;
+  if (typeof input.allowVoteEdit === 'boolean') s.allowVoteEdit = input.allowVoteEdit;
+  schedulePersist();
+  return s;
+}
+
+export async function removePhotoByAdmin(photoId: string): Promise<void> {
+  const idx = store.photos.entries.findIndex((e) => e.id === photoId);
+  if (idx === -1) throw new Error('Foto não encontrada.');
+  const [removed] = store.photos.entries.splice(idx, 1);
+  delete store.photos.votes[photoId];
+  schedulePersist();
+
+  const filePath = path.resolve(UPLOADS_DIR, removed.filename);
+  if (filePath.startsWith(UPLOADS_DIR + path.sep)) {
+    fs.promises.unlink(filePath).catch(() => {});
+  }
+}
+
+export function declarePhotoWinner(
+  tieBreakerRule: 'none' | 'highest_single_photo' | 'highest_average' | 'manual',
+  manualParticipantIds?: string[],
+): PhotoWinnerDeclaration {
+  const ranking = computePhotoRanking();
+  if (ranking.length === 0) {
+    throw new Error('Ainda não há fotos participantes para declarar vencedor.');
+  }
+
+  const maxScore = ranking[0].totalScore;
+  let finalists = ranking.filter((r) => r.totalScore === maxScore);
+
+  if (finalists.length > 1) {
+    if (tieBreakerRule === 'highest_single_photo') {
+      const topSingle = Math.max(...finalists.map((f) => f.bestPhotoScore));
+      finalists = finalists.filter((f) => f.bestPhotoScore === topSingle);
+    } else if (tieBreakerRule === 'highest_average') {
+      const avg = (f: PhotoRankingEntry) =>
+        f.totalVotes > 0 ? f.totalScore / f.totalVotes : 0;
+      const topAvg = Math.max(...finalists.map(avg));
+      finalists = finalists.filter((f) => Math.abs(avg(f) - topAvg) < 0.0001);
+    } else if (tieBreakerRule === 'manual' && Array.isArray(manualParticipantIds) && manualParticipantIds.length > 0) {
+      const picked = finalists.filter((f) => manualParticipantIds.includes(f.participantId));
+      if (picked.length > 0) {
+        finalists = picked;
+      }
+    }
+  }
+
+  const declaration: PhotoWinnerDeclaration = {
+    isTie: finalists.length > 1,
+    tieBreakerRule,
+    winners: finalists.map((f) => {
+      const topPhoto = f.photos[0];
+      return {
+        participantId: f.participantId,
+        participantName: f.participantName,
+        totalScore: f.totalScore,
+        totalVotes: f.totalVotes,
+        topPhotoUrl: topPhoto?.imageUrl ?? '',
+        topPhotoCaption: topPhoto?.caption ?? '',
+        topPhotoScore: topPhoto?.score ?? 0,
+      };
+    }),
+    declaredAt: new Date().toISOString(),
+  };
+
+  store.photos.settings.status = 'closed';
+  store.photos.settings.uploadsOpen = false;
+  store.photos.settings.votingOpen = false;
+  store.photos.winnerDeclaration = declaration;
+  schedulePersist();
+  return declaration;
+}
+
+/* ============================================================================
+ * CORREIO ELEGANTE DO CAOS — COMPETIÇÃO DE MENSAGENS
+ * ============================================================================ */
+
+export function computeCorreioRanking(exposeAuthors: boolean): CorreioRankingEntry[] {
+  const entries = store.correio.messages.map((msg) => {
+    const votes = Object.values(store.correio.votes[msg.id] ?? {});
+    const totalScore = votes.reduce((sum, v) => sum + v, 0);
+    const author = store.participants[msg.participantId];
+    return {
+      messageId: msg.id,
+      participantId: msg.participantId,
+      authorName: exposeAuthors ? author?.name ?? 'Convidado' : null,
+      content: msg.content,
+      totalScore,
+      voteCount: votes.length,
+    };
+  });
+
+  entries.sort((a, b) => {
+    if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
+    if (b.voteCount !== a.voteCount) return b.voteCount - a.voteCount;
+    return a.messageId.localeCompare(b.messageId);
+  });
+
+  return entries.map((item, idx) => ({
+    ...item,
+    rank: idx + 1,
+  }));
+}
+
+export function getPublicCorreioState(participantId: string | null): PublicCorreioState {
+  const { settings } = store.correio;
+  const isClosedOrDeclared =
+    settings.status === 'closed' || store.correio.winnerDeclaration !== null;
+  const exposeAuthors = settings.showAuthors || isClosedOrDeclared;
+  const exposeScores = settings.showRanking || isClosedOrDeclared;
+
+  let totalVotesCount = 0;
+  const messages: CorreioMessagePublic[] = store.correio.messages
+    .slice()
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((msg) => {
+      const voteMap = store.correio.votes[msg.id] ?? {};
+      const values = Object.values(voteMap);
+      totalVotesCount += values.length;
+      const totalScore = values.reduce((sum, v) => sum + v, 0);
+      const author = store.participants[msg.participantId];
+      const isMine = participantId === msg.participantId;
+      const canEdit =
+        isMine && store.correio.editAuthorizedParticipantIds.includes(msg.participantId);
+      const myVote = participantId && voteMap[participantId] ? voteMap[participantId] : null;
+
+      return {
+        id: msg.id,
+        participantId: msg.participantId,
+        authorName: exposeAuthors || isMine ? author?.name ?? 'Convidado' : null,
+        content: msg.content,
+        createdAt: msg.createdAt,
+        updatedAt: msg.updatedAt,
+        canEdit,
+        totalScore: exposeScores ? totalScore : null,
+        voteCount: exposeScores ? values.length : null,
+        myVote,
+        isMine,
+      };
+    });
+
+  const myMessage = participantId
+    ? messages.find((m) => m.participantId === participantId) ?? null
+    : null;
+
+  return {
+    settings,
+    messages,
+    myMessage,
+    totalMessagesCount: store.correio.messages.length,
+    totalVotesCount,
+    ranking: exposeScores ? computeCorreioRanking(exposeAuthors) : null,
+    winnerDeclaration: store.correio.winnerDeclaration,
+  };
+}
+
+export function getAdminCorreioState(): AdminCorreioState {
+  const { settings } = store.correio;
+  let totalVotesCount = 0;
+  const messages: CorreioMessagePublic[] = store.correio.messages
+    .slice()
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((msg) => {
+      const voteMap = store.correio.votes[msg.id] ?? {};
+      const values = Object.values(voteMap);
+      totalVotesCount += values.length;
+      const totalScore = values.reduce((sum, v) => sum + v, 0);
+      const author = store.participants[msg.participantId];
+      return {
+        id: msg.id,
+        participantId: msg.participantId,
+        authorName: author?.name ?? 'Convidado',
+        content: msg.content,
+        createdAt: msg.createdAt,
+        updatedAt: msg.updatedAt,
+        canEdit: store.correio.editAuthorizedParticipantIds.includes(msg.participantId),
+        totalScore,
+        voteCount: values.length,
+        myVote: null,
+        isMine: false,
+      };
+    });
+
+  return {
+    settings,
+    messages,
+    myMessage: null,
+    totalMessagesCount: store.correio.messages.length,
+    totalVotesCount,
+    ranking: computeCorreioRanking(true),
+    winnerDeclaration: store.correio.winnerDeclaration,
+    editAuthorizedParticipantIds: [...store.correio.editAuthorizedParticipantIds],
+    participantsCount: Object.keys(store.participants).length,
+  };
+}
+
+export function submitCorreioMessage(participantId: string, rawContent: string): CorreioMessagePublic {
+  const p = store.participants[participantId];
+  if (!p) throw new Error('Identifique-se antes de enviar uma mensagem.');
+  const { settings } = store.correio;
+  if (settings.status !== 'open' || !settings.submissionsOpen) {
+    throw new Error('O envio de mensagens está bloqueado pela organização no momento.');
+  }
+
+  const existing = store.correio.messages.find((m) => m.participantId === participantId);
+  if (existing) {
+    throw new Error('Você já enviou sua mensagem! Cada participante pode enviar apenas 1 mensagem.');
+  }
+
+  const content = rawContent.trim();
+  if (content.length < 3 || content.length > 500) {
+    throw new Error('A mensagem deve ter entre 3 e 500 caracteres.');
+  }
+
+  const now = new Date().toISOString();
+  const msg: StoredCorreioMessage = {
+    id: `msg-${createId()}`,
+    participantId,
+    content,
+    createdAt: now,
+    updatedAt: now,
+  };
+  store.correio.messages.push(msg);
+  store.correio.votes[msg.id] = {};
+  schedulePersist();
+
+  return {
+    id: msg.id,
+    participantId: msg.participantId,
+    authorName: p.name,
+    content: msg.content,
+    createdAt: msg.createdAt,
+    updatedAt: msg.updatedAt,
+    canEdit: false,
+    totalScore: 0,
+    voteCount: 0,
+    myVote: null,
+    isMine: true,
+  };
+}
+
+export function editCorreioMessage(participantId: string, rawContent: string): CorreioMessagePublic {
+  const p = store.participants[participantId];
+  if (!p) throw new Error('Participante não encontrado.');
+  if (store.correio.settings.status !== 'open') {
+    throw new Error('A competição já foi encerrada.');
+  }
+  if (!store.correio.editAuthorizedParticipantIds.includes(participantId)) {
+    throw new Error('A edição da sua mensagem não foi autorizada pela organizadora.');
+  }
+
+  const msg = store.correio.messages.find((m) => m.participantId === participantId);
+  if (!msg) throw new Error('Mensagem não encontrada.');
+
+  const content = rawContent.trim();
+  if (content.length < 3 || content.length > 500) {
+    throw new Error('A mensagem deve ter entre 3 e 500 caracteres.');
+  }
+
+  msg.content = content;
+  msg.updatedAt = new Date().toISOString();
+  store.correio.editAuthorizedParticipantIds = store.correio.editAuthorizedParticipantIds.filter(
+    (id) => id !== participantId,
+  );
+  schedulePersist();
+
+  const votes = Object.values(store.correio.votes[msg.id] ?? {});
+  return {
+    id: msg.id,
+    participantId: msg.participantId,
+    authorName: p.name,
+    content: msg.content,
+    createdAt: msg.createdAt,
+    updatedAt: msg.updatedAt,
+    canEdit: false,
+    totalScore: votes.reduce((s, v) => s + v, 0),
+    voteCount: votes.length,
+    myVote: null,
+    isMine: true,
+  };
+}
+
+export function voteOnCorreioMessage(
+  participantId: string,
+  messageId: string,
+  score: number,
+): void {
+  const p = store.participants[participantId];
+  if (!p) throw new Error('Identifique-se antes de votar.');
+
+  const { settings } = store.correio;
+  if (settings.status !== 'open' || !settings.votingOpen) {
+    throw new Error('A votação do Correio Elegante está encerrada ou pausada.');
+  }
+
+  const msg = store.correio.messages.find((m) => m.id === messageId);
+  if (!msg) throw new Error('Mensagem não encontrada.');
+  if (msg.participantId === participantId) {
+    throw new Error('Você não pode avaliar a sua própria mensagem.');
+  }
+  if (!Number.isInteger(score) || score < 1 || score > 10) {
+    throw new Error('A nota deve ser um número inteiro de 1 a 10.');
+  }
+
+  if (!store.correio.votes[messageId]) {
+    store.correio.votes[messageId] = {};
+  }
+  const existingVote = store.correio.votes[messageId][participantId];
+  if (existingVote !== undefined && !settings.allowVoteEdit) {
+    throw new Error('Você já avaliou esta mensagem e a alteração de nota está desativada.');
+  }
+
+  store.correio.votes[messageId][participantId] = score;
+  schedulePersist();
+}
+
+export function updateCorreioSettings(input: Partial<CorreioSettings>): CorreioSettings {
+  const s = store.correio.settings;
+  if (input.status === 'open' || input.status === 'closed') {
+    s.status = input.status;
+    if (input.status === 'open') {
+      store.correio.winnerDeclaration = null;
+    }
+  }
+  if (typeof input.submissionsOpen === 'boolean') s.submissionsOpen = input.submissionsOpen;
+  if (typeof input.votingOpen === 'boolean') s.votingOpen = input.votingOpen;
+  if (typeof input.showAuthors === 'boolean') s.showAuthors = input.showAuthors;
+  if (typeof input.showRanking === 'boolean') s.showRanking = input.showRanking;
+  if (typeof input.allowVoteEdit === 'boolean') s.allowVoteEdit = input.allowVoteEdit;
+  schedulePersist();
+  return s;
+}
+
+export function authorizeCorreioEdit(participantId: string, allow: boolean): void {
+  const has = store.correio.editAuthorizedParticipantIds.includes(participantId);
+  if (allow && !has) {
+    store.correio.editAuthorizedParticipantIds.push(participantId);
+  } else if (!allow && has) {
+    store.correio.editAuthorizedParticipantIds = store.correio.editAuthorizedParticipantIds.filter(
+      (id) => id !== participantId,
+    );
+  }
+  schedulePersist();
+}
+
+export function removeCorreioMessageByAdmin(messageId: string): void {
+  const idx = store.correio.messages.findIndex((m) => m.id === messageId);
+  if (idx === -1) throw new Error('Mensagem não encontrada.');
+  store.correio.messages.splice(idx, 1);
+  delete store.correio.votes[messageId];
+  schedulePersist();
+}
+
+export function declareCorreioWinner(
+  tieBreakerRule: 'none' | 'most_votes' | 'manual',
+  manualParticipantIds?: string[],
+): CorreioWinnerDeclaration {
+  const ranking = computeCorreioRanking(true);
+  if (ranking.length === 0) {
+    throw new Error('Ainda não há mensagens enviadas para declarar vencedor.');
+  }
+
+  const maxScore = ranking[0].totalScore;
+  let finalists = ranking.filter((r) => r.totalScore === maxScore);
+
+  if (finalists.length > 1) {
+    if (tieBreakerRule === 'most_votes') {
+      const topVotes = Math.max(...finalists.map((f) => f.voteCount));
+      finalists = finalists.filter((f) => f.voteCount === topVotes);
+    } else if (tieBreakerRule === 'manual' && Array.isArray(manualParticipantIds) && manualParticipantIds.length > 0) {
+      const picked = finalists.filter((f) => manualParticipantIds.includes(f.participantId));
+      if (picked.length > 0) finalists = picked;
+    }
+  }
+
+  const declaration: CorreioWinnerDeclaration = {
+    isTie: finalists.length > 1,
+    tieBreakerRule,
+    winners: finalists.map((f) => ({
+      messageId: f.messageId,
+      participantId: f.participantId,
+      authorName: f.authorName ?? 'Convidado',
+      content: f.content,
+      totalScore: f.totalScore,
+      voteCount: f.voteCount,
+    })),
+    declaredAt: new Date().toISOString(),
+  };
+
+  store.correio.settings.status = 'closed';
+  store.correio.settings.submissionsOpen = false;
+  store.correio.settings.votingOpen = false;
+  store.correio.winnerDeclaration = declaration;
+  schedulePersist();
+  return declaration;
+}
