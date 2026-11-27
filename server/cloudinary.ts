@@ -1,0 +1,167 @@
+import crypto from 'node:crypto';
+import dotenv from 'dotenv';
+
+dotenv.config();
+
+interface CloudinaryConfig {
+  cloudName: string;
+  apiKey: string;
+  apiSecret: string;
+}
+
+export interface CloudinaryUploadResult {
+  publicId: string;
+  secureUrl: string;
+  format: string;
+  width: number;
+  height: number;
+  bytes: number;
+}
+
+function getCloudinaryConfig(): CloudinaryConfig | null {
+  const directCloud = process.env.CLOUDINARY_CLOUD_NAME?.trim() || '';
+  const directKey = process.env.CLOUDINARY_API_KEY?.trim() || '';
+  const directSecret = process.env.CLOUDINARY_API_SECRET?.trim() || '';
+
+  if (directCloud && directKey && directSecret) {
+    if (!/^[a-zA-Z0-9_-]+$/.test(directCloud)) {
+      throw new Error('CLOUDINARY_CLOUD_NAME inválido.');
+    }
+    return { cloudName: directCloud, apiKey: directKey, apiSecret: directSecret };
+  }
+
+  const cloudinaryUrl = process.env.CLOUDINARY_URL?.trim() || '';
+  if (cloudinaryUrl.startsWith('cloudinary://')) {
+    try {
+      const parsed = new URL(cloudinaryUrl);
+      const cloudName = parsed.hostname.trim();
+      const apiKey = decodeURIComponent(parsed.username).trim();
+      const apiSecret = decodeURIComponent(parsed.password).trim();
+      if (cloudName && apiKey && apiSecret && /^[a-zA-Z0-9_-]+$/.test(cloudName)) {
+        return { cloudName, apiKey, apiSecret };
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
+export function isCloudinaryConfigured(): boolean {
+  try {
+    return getCloudinaryConfig() !== null;
+  } catch {
+    return false;
+  }
+}
+
+function signCloudinaryParams(params: Record<string, string | number>, apiSecret: string): string {
+  const serialized = Object.keys(params)
+    .sort()
+    .map((key) => `${key}=${params[key]}`)
+    .join('&');
+  return crypto.createHash('sha1').update(`${serialized}${apiSecret}`).digest('hex');
+}
+
+export async function uploadImageToCloudinary(
+  buffer: Buffer,
+  options: {
+    publicId: string;
+    folder?: string;
+    mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  },
+): Promise<CloudinaryUploadResult> {
+  const config = getCloudinaryConfig();
+  if (!config) {
+    throw new Error('Cloudinary não está configurado no servidor.');
+  }
+
+  const folder = options.folder || 'alyne-games/click-awards';
+  const timestamp = Math.floor(Date.now() / 1000);
+  const signature = signCloudinaryParams(
+    {
+      folder,
+      public_id: options.publicId,
+      timestamp,
+    },
+    config.apiSecret,
+  );
+
+  const form = new FormData();
+  const ext = options.mimeType === 'image/png' ? 'png' : options.mimeType === 'image/webp' ? 'webp' : 'jpg';
+  const blob = new Blob([new Uint8Array(buffer)], { type: options.mimeType });
+  form.append('file', blob, `${options.publicId}.${ext}`);
+  form.append('api_key', config.apiKey);
+  form.append('timestamp', String(timestamp));
+  form.append('folder', folder);
+  form.append('public_id', options.publicId);
+  form.append('signature', signature);
+
+  const endpoint = `https://api.cloudinary.com/v1_1/${config.cloudName}/image/upload`;
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    body: form,
+    signal: AbortSignal.timeout(25000),
+  });
+
+  const data = (await res.json().catch(() => ({}))) as {
+    public_id?: string;
+    secure_url?: string;
+    format?: string;
+    width?: number;
+    height?: number;
+    bytes?: number;
+    error?: { message?: string };
+  };
+
+  if (!res.ok || !data.public_id || !data.secure_url) {
+    throw new Error(data.error?.message || 'Falha ao enviar a imagem para o Cloudinary.');
+  }
+
+  return {
+    publicId: data.public_id,
+    secureUrl: data.secure_url,
+    format: data.format || ext,
+    width: Number(data.width || 0),
+    height: Number(data.height || 0),
+    bytes: Number(data.bytes || buffer.length),
+  };
+}
+
+export async function deleteImageFromCloudinary(publicId: string): Promise<boolean> {
+  const config = getCloudinaryConfig();
+  if (!config || !publicId || publicId.startsWith('local:')) {
+    return false;
+  }
+
+  const timestamp = Math.floor(Date.now() / 1000);
+  const signature = signCloudinaryParams(
+    {
+      public_id: publicId,
+      timestamp,
+    },
+    config.apiSecret,
+  );
+
+  const body = new URLSearchParams({
+    public_id: publicId,
+    api_key: config.apiKey,
+    timestamp: String(timestamp),
+    signature,
+  });
+
+  const endpoint = `https://api.cloudinary.com/v1_1/${config.cloudName}/image/destroy`;
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+      signal: AbortSignal.timeout(15000),
+    });
+    return res.ok;
+  } catch (err) {
+    console.warn('Could not delete Cloudinary image:', err);
+    return false;
+  }
+}

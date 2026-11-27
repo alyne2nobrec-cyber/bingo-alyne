@@ -88,6 +88,30 @@ service cloud.firestore {
         && data.validatedAt == request.time;
     }
 
+    function isValidPhotoIndex(data) {
+      return data.keys().hasAll([
+          'id', 'cloudinaryPublicId', 'imageUrl', 'participantId',
+          'ownerName', 'caption', 'totalScore', 'voteCount', 'votes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'cloudinaryPublicId', 'imageUrl', 'participantId',
+          'ownerName', 'caption', 'totalScore', 'voteCount', 'votes',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.cloudinaryPublicId is string && data.cloudinaryPublicId.size() >= 1 && data.cloudinaryPublicId.size() <= 256
+        && data.imageUrl is string && data.imageUrl.size() >= 5 && data.imageUrl.size() <= 1000
+        && isValidId(data.participantId)
+        && data.ownerName is string && data.ownerName.size() >= 2 && data.ownerName.size() <= 40
+        && data.caption is string && data.caption.size() <= 140
+        && data.totalScore is int && data.totalScore >= 0 && data.totalScore <= 100000
+        && data.voteCount is int && data.voteCount >= 0 && data.voteCount <= 10000
+        && data.votes is map && data.votes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
     // Connection test helper
     match /test/connection {
       allow get: if true;
@@ -133,6 +157,23 @@ service cloud.firestore {
         && incoming().id == winnerId
         && isValidWinner(incoming());
       allow delete: if isValidId(winnerId);
+    }
+
+    // Click & Awards photo metadata & score index (images stored on Cloudinary)
+    match /photos/{photoId} {
+      allow get: if isValidId(photoId);
+      allow list: if true;
+      allow create: if isValidId(photoId)
+        && incoming().id == photoId
+        && incoming().createdAt == request.time
+        && isValidPhotoIndex(incoming());
+      allow update: if isValidId(photoId)
+        && isValidPhotoIndex(incoming())
+        && incoming().id == existing().id
+        && incoming().participantId == existing().participantId
+        && incoming().cloudinaryPublicId == existing().cloudinaryPublicId
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(photoId);
     }
   }
 }

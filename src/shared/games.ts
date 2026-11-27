@@ -274,6 +274,7 @@ export interface PhotoEntryPublic {
   id: string;
   participantId: string;
   authorName: string | null;
+  cloudinaryPublicId?: string | null;
   imageUrl: string;
   caption: string;
   createdAt: string;

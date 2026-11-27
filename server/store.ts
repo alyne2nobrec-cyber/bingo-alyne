@@ -41,6 +41,17 @@ import {
   type QuizTimerDuration,
   type SharedParticipant,
 } from '../src/shared/games';
+import {
+  deleteImageFromCloudinary,
+  isCloudinaryConfigured,
+  uploadImageToCloudinary,
+} from './cloudinary';
+import {
+  createPhotoIndexInFirestore,
+  deletePhotoIndexInFirestore,
+  fetchAllPhotoIndexesFromFirestore,
+  updatePhotoScoreInFirestore,
+} from './photoFirestoreIndex';
 
 export const DATA_DIR = path.resolve(process.cwd(), 'data');
 export const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
@@ -73,7 +84,10 @@ interface QuizAnswerRecord {
 interface StoredPhotoEntry {
   id: string;
   participantId: string;
-  filename: string;
+  ownerName?: string;
+  cloudinaryPublicId?: string | null;
+  imageUrl?: string;
+  filename?: string;
   caption: string;
   createdAt: string;
 }
@@ -1076,6 +1090,55 @@ function detectImageExtension(buf: Buffer): 'jpg' | 'png' | 'webp' | null {
   return null;
 }
 
+function resolvePhotoImageUrl(entry: StoredPhotoEntry): string {
+  if (entry.imageUrl) return entry.imageUrl;
+  if (entry.filename) return `/api/photos/image/${entry.filename}`;
+  return '';
+}
+
+function resolvePhotoOwnerName(entry: StoredPhotoEntry): string {
+  return store.participants[entry.participantId]?.name ?? entry.ownerName ?? 'Convidado';
+}
+
+export async function hydratePhotosFromFirestore(): Promise<number> {
+  const indexed = await fetchAllPhotoIndexesFromFirestore();
+  if (indexed.length === 0) return 0;
+
+  let mergedCount = 0;
+  for (const item of indexed) {
+    const existingIdx = store.photos.entries.findIndex((e) => e.id === item.id);
+    if (existingIdx === -1) {
+      store.photos.entries.push({
+        id: item.id,
+        participantId: item.participantId,
+        ownerName: item.ownerName,
+        cloudinaryPublicId: item.cloudinaryPublicId,
+        imageUrl: item.imageUrl,
+        caption: item.caption,
+        createdAt: item.createdAt,
+      });
+      store.photos.votes[item.id] = { ...item.votes };
+      mergedCount += 1;
+    } else {
+      const existing = store.photos.entries[existingIdx];
+      store.photos.entries[existingIdx] = {
+        ...existing,
+        ownerName: existing.ownerName || item.ownerName,
+        cloudinaryPublicId: existing.cloudinaryPublicId || item.cloudinaryPublicId,
+        imageUrl: existing.imageUrl || item.imageUrl,
+      };
+      if (!store.photos.votes[item.id] || Object.keys(store.photos.votes[item.id]).length === 0) {
+        store.photos.votes[item.id] = { ...item.votes };
+      }
+    }
+  }
+
+  if (mergedCount > 0) {
+    schedulePersist();
+  }
+  return mergedCount;
+}
+
 export function computePhotoRanking(): PhotoRankingEntry[] {
   const byParticipant = new Map<
     string,
@@ -1096,14 +1159,14 @@ export function computePhotoRanking(): PhotoRankingEntry[] {
   >();
 
   for (const entry of store.photos.entries) {
-    const p = store.participants[entry.participantId];
-    if (!p) continue;
+    const ownerName = resolvePhotoOwnerName(entry);
     const photoVotes = Object.values(store.photos.votes[entry.id] ?? {});
     const photoScore = photoVotes.reduce((sum, v) => sum + v, 0);
+    const imageUrl = resolvePhotoImageUrl(entry);
 
     const record = byParticipant.get(entry.participantId) ?? {
       participantId: entry.participantId,
-      participantName: p.name,
+      participantName: ownerName,
       totalScore: 0,
       totalVotes: 0,
       bestPhotoScore: 0,
@@ -1114,7 +1177,7 @@ export function computePhotoRanking(): PhotoRankingEntry[] {
     record.bestPhotoScore = Math.max(record.bestPhotoScore, photoScore);
     record.photos.push({
       photoId: entry.id,
-      imageUrl: `/api/photos/image/${entry.filename}`,
+      imageUrl,
       caption: entry.caption,
       score: photoScore,
       voteCount: photoVotes.length,
@@ -1161,15 +1224,16 @@ export function getPublicPhotosState(participantId: string | null): PublicPhotos
       const values = Object.values(voteMap);
       totalVotesCount += values.length;
       const totalScore = values.reduce((sum, v) => sum + v, 0);
-      const author = store.participants[entry.participantId];
+      const ownerName = resolvePhotoOwnerName(entry);
       const isMine = participantId === entry.participantId;
       const myVote = participantId && voteMap[participantId] ? voteMap[participantId] : null;
 
       return {
         id: entry.id,
         participantId: entry.participantId,
-        authorName: exposeAuthors || isMine ? author?.name ?? 'Convidado' : null,
-        imageUrl: `/api/photos/image/${entry.filename}`,
+        authorName: exposeAuthors || isMine ? ownerName : null,
+        cloudinaryPublicId: entry.cloudinaryPublicId ?? null,
+        imageUrl: resolvePhotoImageUrl(entry),
         caption: entry.caption,
         createdAt: entry.createdAt,
         totalScore: exposeScores ? totalScore : null,
@@ -1205,12 +1269,13 @@ export function getAdminPhotosState(): AdminPhotosState {
       const values = Object.values(voteMap);
       totalVotesCount += values.length;
       const totalScore = values.reduce((sum, v) => sum + v, 0);
-      const author = store.participants[entry.participantId];
+      const ownerName = resolvePhotoOwnerName(entry);
       return {
         id: entry.id,
         participantId: entry.participantId,
-        authorName: author?.name ?? 'Convidado',
-        imageUrl: `/api/photos/image/${entry.filename}`,
+        authorName: ownerName,
+        cloudinaryPublicId: entry.cloudinaryPublicId ?? null,
+        imageUrl: resolvePhotoImageUrl(entry),
         caption: entry.caption,
         createdAt: entry.createdAt,
         totalScore,
@@ -1270,31 +1335,65 @@ export async function uploadPhotoEntry(input: {
     throw new Error('Formato não suportado. Envie uma foto JPG, PNG ou WebP.');
   }
 
-  const id = `ph-${createId()}`;
-  const filename = `${id}.${ext}`;
-  const filePath = path.resolve(UPLOADS_DIR, filename);
-  if (!filePath.startsWith(UPLOADS_DIR + path.sep)) {
-    throw new Error('Caminho de arquivo inválido.');
-  }
+  const mimeType =
+    ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
 
-  await fs.promises.writeFile(filePath, buf);
+  const id = `ph-${createId()}`;
+  const cleanCaption = (input.caption || '').trim().slice(0, 140);
+  const createdAt = new Date().toISOString();
+
+  let cloudinaryPublicId: string;
+  let imageUrl: string;
+  let localFilename: string | undefined;
+
+  if (isCloudinaryConfigured()) {
+    const uploaded = await uploadImageToCloudinary(buf, {
+      publicId: id,
+      folder: 'alyne-games/click-awards',
+      mimeType,
+    });
+    cloudinaryPublicId = uploaded.publicId;
+    imageUrl = uploaded.secureUrl;
+  } else {
+    localFilename = `${id}.${ext}`;
+    const filePath = path.resolve(UPLOADS_DIR, localFilename);
+    if (!filePath.startsWith(UPLOADS_DIR + path.sep)) {
+      throw new Error('Caminho de arquivo inválido.');
+    }
+    await fs.promises.writeFile(filePath, buf);
+    cloudinaryPublicId = `local:${localFilename}`;
+    imageUrl = `/api/photos/image/${localFilename}`;
+  }
 
   const entry: StoredPhotoEntry = {
     id,
     participantId: input.participantId,
-    filename,
-    caption: (input.caption || '').trim().slice(0, 140),
-    createdAt: new Date().toISOString(),
+    ownerName: p.name,
+    cloudinaryPublicId,
+    imageUrl,
+    filename: localFilename,
+    caption: cleanCaption,
+    createdAt,
   };
   store.photos.entries.push(entry);
   store.photos.votes[id] = {};
   schedulePersist();
 
+  await createPhotoIndexInFirestore({
+    id,
+    cloudinaryPublicId,
+    imageUrl,
+    participantId: input.participantId,
+    ownerName: p.name,
+    caption: cleanCaption,
+  });
+
   return {
     id: entry.id,
     participantId: entry.participantId,
     authorName: p.name,
-    imageUrl: `/api/photos/image/${entry.filename}`,
+    cloudinaryPublicId,
+    imageUrl,
     caption: entry.caption,
     createdAt: entry.createdAt,
     totalScore: 0,
@@ -1304,11 +1403,11 @@ export async function uploadPhotoEntry(input: {
   };
 }
 
-export function voteOnPhoto(
+export async function voteOnPhoto(
   participantId: string,
   photoId: string,
   score: number,
-): void {
+): Promise<void> {
   const p = store.participants[participantId];
   if (!p) throw new Error('Identifique-se antes de votar.');
 
@@ -1336,6 +1435,8 @@ export function voteOnPhoto(
 
   store.photos.votes[photoId][participantId] = score;
   schedulePersist();
+
+  await updatePhotoScoreInFirestore(photoId, store.photos.votes[photoId]);
 }
 
 export function updatePhotoSettings(
@@ -1372,10 +1473,18 @@ export async function removePhotoByAdmin(photoId: string): Promise<void> {
   delete store.photos.votes[photoId];
   schedulePersist();
 
-  const filePath = path.resolve(UPLOADS_DIR, removed.filename);
-  if (filePath.startsWith(UPLOADS_DIR + path.sep)) {
-    fs.promises.unlink(filePath).catch(() => {});
+  if (removed.cloudinaryPublicId && !removed.cloudinaryPublicId.startsWith('local:')) {
+    await deleteImageFromCloudinary(removed.cloudinaryPublicId);
   }
+
+  if (removed.filename) {
+    const filePath = path.resolve(UPLOADS_DIR, removed.filename);
+    if (filePath.startsWith(UPLOADS_DIR + path.sep)) {
+      fs.promises.unlink(filePath).catch(() => {});
+    }
+  }
+
+  await deletePhotoIndexInFirestore(photoId);
 }
 
 export function declarePhotoWinner(

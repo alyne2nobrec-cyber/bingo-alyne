@@ -4,9 +4,10 @@ import http from 'node:http';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { getApps, initializeApp } from 'firebase/app';
-import { doc, getDoc, getFirestore, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { WebSocket, WebSocketServer } from 'ws';
+import { isCloudinaryConfigured } from './server/cloudinary';
+import { isServerFirebaseConfigured, serverDb } from './server/firebaseClient';
 import {
   UPLOADS_DIR,
   authorizeCorreioEdit,
@@ -27,6 +28,7 @@ import {
   getPublicCorreioState,
   getPublicPhotosState,
   getPublicQuizState,
+  hydratePhotosFromFirestore,
   joinLocalParticipant,
   listLocalBingoParticipants,
   lookupLocalParticipantByCode,
@@ -62,33 +64,15 @@ const SESSION_SECRET =
     ? process.env.SESSION_SECRET
     : crypto.randomBytes(32).toString('hex');
 
-const firebaseConfig = {
-  apiKey: process.env.VITE_FIREBASE_API_KEY || '',
-  authDomain: process.env.VITE_FIREBASE_AUTH_DOMAIN || '',
-  projectId: process.env.VITE_FIREBASE_PROJECT_ID || '',
-  storageBucket: process.env.VITE_FIREBASE_STORAGE_BUCKET || '',
-  messagingSenderId: process.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
-  appId: process.env.VITE_FIREBASE_APP_ID || '',
-};
-
-const isFirebaseConfigured = Boolean(firebaseConfig.apiKey && firebaseConfig.projectId);
-
-const firebaseApp = isFirebaseConfigured
-  ? getApps().length > 0
-    ? getApps()[0]
-    : initializeApp(firebaseConfig)
-  : null;
-const db = firebaseApp ? getFirestore(firebaseApp) : null;
-
 interface AdminPinDoc {
   hash: string;
   salt: string;
 }
 
 async function getStoredAdminPin(): Promise<AdminPinDoc | null> {
-  if (db) {
+  if (serverDb) {
     try {
-      const snap = await getDoc(doc(db, 'config', 'admin'));
+      const snap = await getDoc(doc(serverDb, 'config', 'admin'));
       if (snap.exists()) {
         const data = snap.data();
         if (typeof data.hash === 'string' && typeof data.salt === 'string') {
@@ -295,8 +279,9 @@ function scheduleQuizRevealTimer(): void {
 app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
-    database: isFirebaseConfigured ? 'firebase-firestore' : 'server-persistent-store',
-    firebaseConfigured: isFirebaseConfigured,
+    database: isServerFirebaseConfigured ? 'firebase-firestore' : 'server-persistent-store',
+    firebaseConfigured: isServerFirebaseConfigured,
+    photoStorage: isCloudinaryConfigured() ? 'cloudinary' : 'local-fallback',
   });
 });
 
@@ -333,9 +318,9 @@ app.post('/api/admin/claim-pin', async (req, res) => {
     const salt = crypto.randomBytes(16).toString('hex');
     const hash = crypto.scryptSync(pin, salt, 64).toString('hex');
 
-    if (db) {
+    if (serverDb) {
       try {
-        await setDoc(doc(db, 'config', 'admin'), {
+        await setDoc(doc(serverDb, 'config', 'admin'), {
           hash,
           salt,
           updatedAt: serverTimestamp(),
@@ -649,12 +634,12 @@ app.post('/api/photos/upload', async (req, res) => {
   }
 });
 
-app.post('/api/photos/vote', (req, res) => {
+app.post('/api/photos/vote', async (req, res) => {
   try {
     const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
     const photoId = typeof req.body?.photoId === 'string' ? req.body.photoId : '';
     const score = Number(req.body?.score);
-    voteOnPhoto(participantId, photoId, score);
+    await voteOnPhoto(participantId, photoId, score);
     broadcastPhotosUpdate();
     res.json({ state: getPublicPhotosState(participantId) });
   } catch (err) {
@@ -732,6 +717,17 @@ app.get('/api/admin/photos/export', requireAdmin, (_req, res) => {
     exportedAt: new Date().toISOString(),
     competition: 'Click & Awards',
     settings: adminState.settings,
+    photos: adminState.photos.map((photo) => ({
+      id: photo.id,
+      cloudinaryPublicId: photo.cloudinaryPublicId ?? null,
+      ownerName: photo.authorName,
+      participantId: photo.participantId,
+      imageUrl: photo.imageUrl,
+      caption: photo.caption,
+      totalScore: photo.totalScore,
+      voteCount: photo.voteCount,
+      createdAt: photo.createdAt,
+    })),
     ranking: adminState.ranking,
     winnerDeclaration: adminState.winnerDeclaration,
   });
@@ -979,6 +975,10 @@ async function startServer() {
   }
 
   scheduleQuizRevealTimer();
+
+  await hydratePhotosFromFirestore().catch((err) => {
+    console.warn('Initial Firestore photo hydration skipped:', err);
+  });
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Alyne Games server listening on http://0.0.0.0:${PORT}`);
