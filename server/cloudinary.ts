@@ -5,8 +5,9 @@ dotenv.config();
 
 interface CloudinaryConfig {
   cloudName: string;
-  apiKey: string;
-  apiSecret: string;
+  uploadPreset: string;
+  apiKey?: string;
+  apiSecret?: string;
 }
 
 export interface CloudinaryUploadResult {
@@ -22,15 +23,10 @@ function getCloudinaryConfig(): CloudinaryConfig | null {
   const directCloud = process.env.CLOUDINARY_CLOUD_NAME?.trim() || '';
   const directKey = process.env.CLOUDINARY_API_KEY?.trim() || '';
   const directSecret = process.env.CLOUDINARY_API_SECRET?.trim() || '';
-
-  if (directCloud && directKey && directSecret) {
-    if (!/^[a-zA-Z0-9_-]+$/.test(directCloud)) {
-      throw new Error('CLOUDINARY_CLOUD_NAME inválido.');
-    }
-    return { cloudName: directCloud, apiKey: directKey, apiSecret: directSecret };
-  }
+  const uploadPreset = process.env.CLOUDINARY_UPLOAD_PRESET?.trim() || '';
 
   const cloudinaryUrl = process.env.CLOUDINARY_URL?.trim() || '';
+  let urlConfig: { cloudName: string; apiKey: string; apiSecret: string } | null = null;
   if (cloudinaryUrl.startsWith('cloudinary://')) {
     try {
       const parsed = new URL(cloudinaryUrl);
@@ -38,14 +34,35 @@ function getCloudinaryConfig(): CloudinaryConfig | null {
       const apiKey = decodeURIComponent(parsed.username).trim();
       const apiSecret = decodeURIComponent(parsed.password).trim();
       if (cloudName && apiKey && apiSecret && /^[a-zA-Z0-9_-]+$/.test(cloudName)) {
-        return { cloudName, apiKey, apiSecret };
+        urlConfig = { cloudName, apiKey, apiSecret };
       }
     } catch {
-      return null;
+      urlConfig = null;
     }
   }
 
-  return null;
+  if (directCloud && !/^[a-zA-Z0-9_-]+$/.test(directCloud)) {
+    throw new Error('CLOUDINARY_CLOUD_NAME inválido.');
+  }
+
+  const cloudName = directCloud || urlConfig?.cloudName || '';
+  if (!cloudName) return null;
+
+  const explicitCredentials = directKey && directSecret
+    ? { apiKey: directKey, apiSecret: directSecret }
+    : null;
+  const urlCredentials =
+    urlConfig && (!directCloud || directCloud === urlConfig.cloudName)
+      ? { apiKey: urlConfig.apiKey, apiSecret: urlConfig.apiSecret }
+      : null;
+  const credentials = explicitCredentials || urlCredentials;
+
+  if (!credentials && !uploadPreset) return null;
+  return {
+    cloudName,
+    uploadPreset,
+    ...(credentials || {}),
+  };
 }
 
 export function isCloudinaryConfigured(): boolean {
@@ -78,25 +95,30 @@ export async function uploadImageToCloudinary(
   }
 
   const folder = options.folder || 'alyne-games/click-awards';
-  const timestamp = Math.floor(Date.now() / 1000);
-  const signature = signCloudinaryParams(
-    {
-      folder,
-      public_id: options.publicId,
-      timestamp,
-    },
-    config.apiSecret,
-  );
 
   const form = new FormData();
   const ext = options.mimeType === 'image/png' ? 'png' : options.mimeType === 'image/webp' ? 'webp' : 'jpg';
   const blob = new Blob([new Uint8Array(buffer)], { type: options.mimeType });
   form.append('file', blob, `${options.publicId}.${ext}`);
-  form.append('api_key', config.apiKey);
-  form.append('timestamp', String(timestamp));
   form.append('folder', folder);
   form.append('public_id', options.publicId);
-  form.append('signature', signature);
+
+  if (config.apiKey && config.apiSecret) {
+    const timestamp = Math.floor(Date.now() / 1000);
+    const signature = signCloudinaryParams(
+      {
+        folder,
+        public_id: options.publicId,
+        timestamp,
+      },
+      config.apiSecret,
+    );
+    form.append('api_key', config.apiKey);
+    form.append('timestamp', String(timestamp));
+    form.append('signature', signature);
+  } else {
+    form.append('upload_preset', config.uploadPreset);
+  }
 
   const endpoint = `https://api.cloudinary.com/v1_1/${config.cloudName}/image/upload`;
   const res = await fetch(endpoint, {
@@ -131,7 +153,7 @@ export async function uploadImageToCloudinary(
 
 export async function deleteImageFromCloudinary(publicId: string): Promise<boolean> {
   const config = getCloudinaryConfig();
-  if (!config || !publicId || publicId.startsWith('local:')) {
+  if (!config?.apiKey || !config.apiSecret || !publicId || publicId.startsWith('local:')) {
     return false;
   }
 
