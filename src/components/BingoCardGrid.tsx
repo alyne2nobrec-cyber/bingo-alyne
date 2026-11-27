@@ -66,10 +66,10 @@ export const BingoCardGrid: React.FC<BingoCardGridProps> = ({
                 key={index}
                 role="gridcell"
                 aria-label="Espaço central livre"
-                className={`relative flex flex-col items-center justify-center text-center rounded-xl border-2 select-none transition-transform duration-150 ${
+                className={`relative min-w-0 overflow-hidden flex flex-col items-center justify-center text-center rounded-xl border-2 select-none transition-transform duration-150 ${
                   compactPreview
                     ? 'min-h-[48px] p-1 border-[#4A0D12]'
-                    : 'min-h-[82px] sm:min-h-[100px] md:min-h-[112px] p-1.5 sm:p-2 border-[#4A0D12]'
+                    : 'min-h-[76px] sm:min-h-[100px] md:min-h-[112px] p-1.5 sm:p-2 border-[#4A0D12]'
                 } ${
                   isWinningCell
                     ? 'bg-[#D62828] ring-3 ring-[#F59E0B] text-white'
@@ -115,12 +115,12 @@ export const BingoCardGrid: React.FC<BingoCardGridProps> = ({
                   onToggleCell(index);
                 }
               }}
-              className={`group relative flex flex-col items-center justify-center text-center rounded-xl border-2 transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4A0D12] ${
+              className={`group relative min-w-0 overflow-hidden flex flex-col items-center justify-center text-center rounded-xl border-2 transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4A0D12] ${
                 interactive ? 'cursor-pointer active:scale-[0.95]' : 'cursor-default'
               } ${
                 compactPreview
                   ? 'min-h-[48px] p-1'
-                  : 'min-h-[82px] sm:min-h-[100px] md:min-h-[112px] p-1.5 sm:p-2'
+                  : 'min-h-[76px] sm:min-h-[100px] md:min-h-[112px] p-1.5 sm:p-2'
               } ${baseClasses}`}
             >
               {isMarked && (

@@ -87,6 +87,7 @@ interface StoredPhotoEntry {
   participantId: string;
   ownerName?: string;
   cloudinaryPublicId?: string | null;
+  cloudinaryDeleteToken?: string;
   imageUrl?: string;
   filename?: string;
   caption: string;
@@ -1352,6 +1353,7 @@ export async function uploadPhotoEntry(input: {
   const createdAt = new Date().toISOString();
 
   let cloudinaryPublicId: string;
+  let cloudinaryDeleteToken: string | undefined;
   let imageUrl: string;
   let localFilename: string | undefined;
 
@@ -1362,6 +1364,7 @@ export async function uploadPhotoEntry(input: {
       mimeType,
     });
     cloudinaryPublicId = uploaded.publicId;
+    cloudinaryDeleteToken = uploaded.deleteToken;
     imageUrl = uploaded.secureUrl;
   } else {
     localFilename = `${id}.${ext}`;
@@ -1379,6 +1382,7 @@ export async function uploadPhotoEntry(input: {
     participantId: input.participantId,
     ownerName: p.name,
     cloudinaryPublicId,
+    cloudinaryDeleteToken,
     imageUrl,
     filename: localFilename,
     caption: cleanCaption,
@@ -1451,9 +1455,11 @@ export async function editPhotoEntry(input: {
   }
 
   let nextCloudinaryPublicId = entry.cloudinaryPublicId || `local:${entry.filename || entry.id}`;
+  let nextDeleteToken = entry.cloudinaryDeleteToken;
   let nextImageUrl = resolvePhotoImageUrl(entry);
   let nextFilename = entry.filename;
   const previousCloudinaryPublicId = entry.cloudinaryPublicId;
+  const previousDeleteToken = entry.cloudinaryDeleteToken;
   const previousFilename = entry.filename;
 
   if (hasNewImage) {
@@ -1485,6 +1491,7 @@ export async function editPhotoEntry(input: {
         mimeType,
       });
       nextCloudinaryPublicId = uploaded.publicId;
+      nextDeleteToken = uploaded.deleteToken;
       nextImageUrl = uploaded.secureUrl;
       nextFilename = undefined;
     } else {
@@ -1495,6 +1502,7 @@ export async function editPhotoEntry(input: {
       }
       await fs.promises.writeFile(filePath, buf);
       nextCloudinaryPublicId = `local:${localFilename}`;
+      nextDeleteToken = undefined;
       nextImageUrl = `/api/photos/image/${localFilename}`;
       nextFilename = localFilename;
     }
@@ -1502,7 +1510,7 @@ export async function editPhotoEntry(input: {
     // Re-check votes after async upload to avoid race condition
     if (Object.keys(store.photos.votes[input.photoId] ?? {}).length > 0) {
       if (nextCloudinaryPublicId && !nextCloudinaryPublicId.startsWith('local:')) {
-        await deleteImageFromCloudinary(nextCloudinaryPublicId).catch(() => {});
+        await deleteImageFromCloudinary(nextCloudinaryPublicId, nextDeleteToken).catch(() => {});
       }
       if (nextFilename) {
         const orphanPath = path.resolve(UPLOADS_DIR, nextFilename);
@@ -1522,6 +1530,7 @@ export async function editPhotoEntry(input: {
     ...entry,
     ownerName: p.name,
     cloudinaryPublicId: nextCloudinaryPublicId,
+    cloudinaryDeleteToken: nextDeleteToken,
     imageUrl: nextImageUrl,
     filename: nextFilename,
     caption: nextCaption,
@@ -1534,7 +1543,7 @@ export async function editPhotoEntry(input: {
       !previousCloudinaryPublicId.startsWith('local:') &&
       previousCloudinaryPublicId !== nextCloudinaryPublicId
     ) {
-      await deleteImageFromCloudinary(previousCloudinaryPublicId).catch(() => {});
+      await deleteImageFromCloudinary(previousCloudinaryPublicId, previousDeleteToken).catch(() => {});
     }
     if (previousFilename && previousFilename !== nextFilename) {
       const oldPath = path.resolve(UPLOADS_DIR, previousFilename);
@@ -1599,7 +1608,10 @@ export async function deletePhotoEntryByOwner(
   schedulePersist();
 
   if (removed.cloudinaryPublicId && !removed.cloudinaryPublicId.startsWith('local:')) {
-    await deleteImageFromCloudinary(removed.cloudinaryPublicId).catch(() => {});
+    await deleteImageFromCloudinary(
+      removed.cloudinaryPublicId,
+      removed.cloudinaryDeleteToken,
+    ).catch(() => {});
   }
 
   if (removed.filename) {
@@ -1683,7 +1695,10 @@ export async function removePhotoByAdmin(photoId: string): Promise<void> {
   schedulePersist();
 
   if (removed.cloudinaryPublicId && !removed.cloudinaryPublicId.startsWith('local:')) {
-    await deleteImageFromCloudinary(removed.cloudinaryPublicId);
+    await deleteImageFromCloudinary(
+      removed.cloudinaryPublicId,
+      removed.cloudinaryDeleteToken,
+    ).catch(() => {});
   }
 
   if (removed.filename) {

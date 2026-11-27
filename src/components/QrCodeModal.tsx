@@ -37,12 +37,12 @@ export const QrCodeModal: React.FC<QrCodeModalProps> = ({ onClose }) => {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#2B1215]/70 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-[#2B1215]/70 backdrop-blur-sm flex items-start sm:items-center justify-center p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="qr-modal-title"
     >
-      <div className="relative w-full max-w-sm bg-[#FDF5EA] border-2 border-[#4A0D12] rounded-3xl p-6 retro-shadow-lg text-center">
+      <div className="relative w-full max-w-sm bg-[#FDF5EA] border-2 border-[#4A0D12] rounded-3xl p-6 retro-shadow-lg text-center my-auto max-h-[92dvh] overflow-y-auto">
         <button
           type="button"
           onClick={onClose}

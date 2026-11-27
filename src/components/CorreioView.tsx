@@ -192,7 +192,7 @@ export const CorreioView: React.FC<CorreioViewProps> = ({
   }
 
   return (
-    <div className="min-h-[100dvh] flex flex-col pb-14">
+    <div className="min-h-[100dvh] flex flex-col pb-[calc(3.5rem+env(safe-area-inset-bottom))]">
       <header className="sticky top-0 z-30 border-b border-[#E4A59F]/70 bg-[#FDF5EA]/95 backdrop-blur-md">
         <div className="max-w-6xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
@@ -428,7 +428,7 @@ export const CorreioView: React.FC<CorreioViewProps> = ({
             <div
               role="group"
               aria-label="Filtrar mensagens do mural"
-              className="inline-flex flex-wrap gap-1.5 p-1.5 bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl self-start"
+              className="inline-flex flex-wrap gap-1.5 p-1.5 bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl w-full sm:w-auto self-start"
             >
               <button
                 type="button"
@@ -603,7 +603,7 @@ export const CorreioView: React.FC<CorreioViewProps> = ({
                                 type="button"
                                 disabled={votingMessageId === msg.id}
                                 onClick={() => handleVote(msg.id, num)}
-                                className={`min-h-[38px] rounded-lg border font-mono text-xs font-extrabold transition-colors cursor-pointer ${
+                                className={`min-h-[44px] rounded-lg border font-mono text-xs font-extrabold transition-colors cursor-pointer ${
                                   msg.myVote === num
                                     ? 'bg-[#D62828] text-white border-[#4A0D12]'
                                     : 'bg-[#FDF5EA] hover:bg-[#FFE3EA] text-[#2B1215] border-[#E4A59F]'
@@ -632,14 +632,16 @@ export const CorreioView: React.FC<CorreioViewProps> = ({
                 <span>Ranking do Correio Elegante do Caos</span>
               </h2>
 
-              <label className="inline-flex items-center gap-2 text-xs font-bold text-[#6E474B]">
-                <ArrowUpDown className="w-4 h-4 text-[#D62828] shrink-0" />
-                <span className="whitespace-nowrap">Ordenar por:</span>
+              <label className="flex flex-wrap sm:inline-flex items-center gap-2 text-xs font-bold text-[#6E474B] w-full sm:w-auto">
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <ArrowUpDown className="w-4 h-4 text-[#D62828] shrink-0" />
+                  <span>Ordenar por:</span>
+                </span>
                 <select
                   aria-label="Ordenar ranking do Correio Elegante"
                   value={rankingSort}
                   onChange={(e) => setRankingSort(e.target.value as typeof rankingSort)}
-                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#FDF5EA] border-2 border-[#4A0D12] text-xs sm:text-sm font-bold text-[#2B1215] cursor-pointer"
+                  className="w-full sm:w-auto min-h-[44px] px-3 py-1.5 rounded-xl bg-[#FDF5EA] border-2 border-[#4A0D12] text-xs sm:text-sm font-bold text-[#2B1215] cursor-pointer"
                 >
                   <option value="score_desc">Maior pontuação (oficial)</option>
                   <option value="score_asc">Menor pontuação</option>

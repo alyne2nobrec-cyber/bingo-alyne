@@ -43,7 +43,7 @@ export const GameView: React.FC<GameViewProps> = ({
   const isClosed = gameState.status === 'closed';
 
   return (
-    <div className="min-h-[100dvh] flex flex-col pb-24 lg:pb-10">
+    <div className="min-h-[100dvh] flex flex-col pb-[calc(6rem+env(safe-area-inset-bottom))] lg:pb-10">
       {/* Compact single-row top bar (< 9% mobile viewport height) */}
       <header className="sticky top-0 z-30 border-b border-[#E4A59F]/70 bg-[#FDF5EA]/95 backdrop-blur-md">
         <div className="max-w-6xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-4">
@@ -285,7 +285,7 @@ export const GameView: React.FC<GameViewProps> = ({
 
       {/* Mobile Sticky Bottom CTA only when Bingo is achieved (compact, <= 12% viewport height) */}
       {hasBingo && !isClosed && (
-        <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 px-3 py-2.5 bg-gradient-to-t from-[#FDF5EA] via-[#FDF5EA] to-[#FDF5EA]/85 border-t border-[#E4A59F]">
+        <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 px-3 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-[#FDF5EA] via-[#FDF5EA] to-[#FDF5EA]/85 border-t border-[#E4A59F]">
           {participant.claimStatus === 'pending' ? (
             <button
               type="button"

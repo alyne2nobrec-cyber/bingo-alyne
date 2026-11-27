@@ -147,7 +147,7 @@ export const QuizView: React.FC<QuizViewProps> = ({
   const funnyWrong = WRONG_FUNNY_MESSAGES[qIndex % WRONG_FUNNY_MESSAGES.length];
 
   return (
-    <div className="min-h-[100dvh] flex flex-col pb-12">
+    <div className="min-h-[100dvh] flex flex-col pb-[calc(3rem+env(safe-area-inset-bottom))]">
       <header className="sticky top-0 z-30 border-b border-[#E4A59F]/70 bg-[#FDF5EA]/95 backdrop-blur-md">
         <div className="max-w-6xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">

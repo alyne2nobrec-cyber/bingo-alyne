@@ -17,6 +17,7 @@ export interface CloudinaryUploadResult {
   width: number;
   height: number;
   bytes: number;
+  deleteToken?: string;
 }
 
 function getCloudinaryConfig(): CloudinaryConfig | null {
@@ -134,6 +135,7 @@ export async function uploadImageToCloudinary(
     width?: number;
     height?: number;
     bytes?: number;
+    delete_token?: string;
     error?: { message?: string };
   };
 
@@ -148,42 +150,95 @@ export async function uploadImageToCloudinary(
     width: Number(data.width || 0),
     height: Number(data.height || 0),
     bytes: Number(data.bytes || buffer.length),
+    deleteToken: typeof data.delete_token === 'string' ? data.delete_token : undefined,
   };
 }
 
-export async function deleteImageFromCloudinary(publicId: string): Promise<boolean> {
+export async function deleteImageFromCloudinary(
+  publicId: string,
+  deleteToken?: string,
+): Promise<boolean> {
   const config = getCloudinaryConfig();
-  if (!config?.apiKey || !config.apiSecret || !publicId || publicId.startsWith('local:')) {
+  if (!config || !publicId || publicId.startsWith('local:')) {
     return false;
   }
 
-  const timestamp = Math.floor(Date.now() / 1000);
-  const signature = signCloudinaryParams(
-    {
+  if (config.apiKey && config.apiSecret) {
+    const timestamp = Math.floor(Date.now() / 1000);
+    const signature = signCloudinaryParams(
+      {
+        invalidate: 'true',
+        public_id: publicId,
+        timestamp,
+      },
+      config.apiSecret,
+    );
+
+    const body = new URLSearchParams({
       public_id: publicId,
-      timestamp,
-    },
-    config.apiSecret,
-  );
-
-  const body = new URLSearchParams({
-    public_id: publicId,
-    api_key: config.apiKey,
-    timestamp: String(timestamp),
-    signature,
-  });
-
-  const endpoint = `https://api.cloudinary.com/v1_1/${config.cloudName}/image/destroy`;
-  try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: body.toString(),
-      signal: AbortSignal.timeout(15000),
+      invalidate: 'true',
+      api_key: config.apiKey,
+      timestamp: String(timestamp),
+      signature,
     });
-    return res.ok;
-  } catch (err) {
-    console.warn('Could not delete Cloudinary image:', err);
-    return false;
+
+    const endpoint = `https://api.cloudinary.com/v1_1/${config.cloudName}/image/destroy`;
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+        signal: AbortSignal.timeout(15000),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        result?: string;
+        error?: { message?: string };
+      };
+      if (res.ok && (data.result === 'ok' || data.result === 'not found')) {
+        return true;
+      }
+      console.warn('Cloudinary signed destroy did not remove asset:', {
+        publicId,
+        status: res.status,
+        result: data.result,
+        error: data.error?.message,
+      });
+    } catch (err) {
+      console.warn('Could not delete Cloudinary image via signed API:', err);
+    }
   }
+
+  if (deleteToken) {
+    const tokenEndpoint = `https://api.cloudinary.com/v1_1/${config.cloudName}/delete_by_token`;
+    try {
+      const res = await fetch(tokenEndpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ token: deleteToken }).toString(),
+        signal: AbortSignal.timeout(15000),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        result?: string;
+        error?: { message?: string };
+      };
+      if (res.ok && data.result === 'ok') {
+        return true;
+      }
+      console.warn('Cloudinary delete_by_token did not remove asset:', {
+        publicId,
+        status: res.status,
+        result: data.result,
+        error: data.error?.message,
+      });
+    } catch (err) {
+      console.warn('Could not delete Cloudinary image via delete_token:', err);
+    }
+  } else if (!config.apiKey || !config.apiSecret) {
+    console.warn(
+      'Cloudinary asset not deleted remotely because CLOUDINARY_API_KEY/CLOUDINARY_API_SECRET are not configured and no delete_token was returned by the upload preset.',
+      { publicId },
+    );
+  }
+
+  return false;
 }
