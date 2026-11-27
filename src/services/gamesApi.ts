@@ -7,6 +7,7 @@ import type {
   CorreioSettings,
   CorreioWinnerDeclaration,
   PhotoCompetitionSettings,
+  PhotoEntryPublic,
   PhotoWinnerDeclaration,
   PublicCorreioState,
   PublicPhotosState,
@@ -200,10 +201,24 @@ export async function uploadPhotoApi(
   imageDataBase64: string,
   caption: string,
 ) {
-  return apiJson<{ state: PublicPhotosState }>('/api/photos/upload', {
+  return apiJson<{ entry: PhotoEntryPublic; state: PublicPhotosState }>('/api/photos/upload', {
     method: 'POST',
     body: JSON.stringify({ participantId, imageDataBase64, caption }),
   });
+}
+
+export async function editPhotoApi(
+  participantId: string,
+  photoId: string,
+  input: { imageDataBase64?: string; caption?: string },
+) {
+  return apiJson<{ entry: PhotoEntryPublic; state: PublicPhotosState }>(
+    `/api/photos/${encodeURIComponent(photoId)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ participantId, ...input }),
+    },
+  );
 }
 
 export async function voteOnPhotoApi(participantId: string, photoId: string, score: number) {

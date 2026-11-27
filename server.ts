@@ -18,6 +18,7 @@ import {
   declarePhotoWinner,
   deleteQuizQuestion,
   editCorreioMessage,
+  editPhotoEntry,
   getAdminCorreioState,
   getAdminPhotosState,
   getAdminQuizState,
@@ -177,8 +178,17 @@ function requireAdmin(req: Request, res: Response, next: NextFunction): void {
 }
 
 const app = express();
-app.use('/api/photos/upload', express.json({ limit: '12mb' }));
-app.use(express.json({ limit: '64kb' }));
+const largePhotoJsonParser = express.json({ limit: '12mb' });
+const defaultJsonParser = express.json({ limit: '64kb' });
+app.use((req, res, next) => {
+  const isPhotoUpload = req.method === 'POST' && req.path === '/api/photos/upload';
+  const isPhotoEdit = req.method === 'PUT' && /^\/api\/photos\/[^/]+$/.test(req.path);
+  if (isPhotoUpload || isPhotoEdit) {
+    largePhotoJsonParser(req, res, next);
+  } else {
+    defaultJsonParser(req, res, next);
+  }
+});
 
 /* ============================================================================
  * WEBSOCKET REAL-TIME LAYER (SAME PORT 3000)
@@ -630,6 +640,39 @@ app.post('/api/photos/upload', async (req, res) => {
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Erro ao enviar foto.';
     const code = msg.includes('limite') || msg.includes('bloqueado') ? 403 : msg.includes('Identifique-se') ? 401 : 400;
+    res.status(code).json({ error: msg });
+  }
+});
+
+app.put('/api/photos/:id', async (req, res) => {
+  try {
+    const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
+    const imageDataBase64 =
+      typeof req.body?.imageDataBase64 === 'string' ? req.body.imageDataBase64 : undefined;
+    const caption = typeof req.body?.caption === 'string' ? req.body.caption : undefined;
+
+    const entry = await editPhotoEntry({
+      participantId,
+      photoId: req.params.id,
+      imageDataBase64,
+      caption,
+    });
+    broadcastPhotosUpdate();
+    res.json({
+      entry,
+      state: getPublicPhotosState(participantId),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Erro ao editar foto.';
+    const code = msg.includes('recebeu avaliações') || msg.includes('recebeu uma avaliação')
+      ? 409
+      : msg.includes('próprias fotos') || msg.includes('bloqueada')
+        ? 403
+        : msg.includes('Identifique-se')
+          ? 401
+          : msg.includes('não encontrada')
+            ? 404
+            : 400;
     res.status(code).json({ error: msg });
   }
 });

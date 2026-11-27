@@ -171,8 +171,25 @@ service cloud.firestore {
         && isValidPhotoIndex(incoming())
         && incoming().id == existing().id
         && incoming().participantId == existing().participantId
-        && incoming().cloudinaryPublicId == existing().cloudinaryPublicId
-        && incoming().createdAt == existing().createdAt;
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Action 1: Vote score update (image & metadata immutable)
+          (
+            incoming().cloudinaryPublicId == existing().cloudinaryPublicId
+            && incoming().imageUrl == existing().imageUrl
+            && incoming().caption == existing().caption
+          )
+          ||
+          // Action 2: Owner photo/caption edit ONLY before any evaluation occurs
+          (
+            existing().voteCount == 0
+            && existing().totalScore == 0
+            && existing().votes.size() == 0
+            && incoming().voteCount == 0
+            && incoming().totalScore == 0
+            && incoming().votes.size() == 0
+          )
+        );
       allow delete: if isValidId(photoId);
     }
   }

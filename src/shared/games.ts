@@ -282,6 +282,7 @@ export interface PhotoEntryPublic {
   voteCount: number | null;
   myVote: number | null;
   isMine: boolean;
+  canEdit?: boolean;
 }
 
 export interface PhotoRankingEntry {

@@ -98,6 +98,29 @@ export async function updatePhotoScoreInFirestore(
   }
 }
 
+export async function updatePhotoMetadataInFirestore(
+  photoId: string,
+  input: {
+    cloudinaryPublicId: string;
+    imageUrl: string;
+    caption: string;
+  },
+): Promise<boolean> {
+  if (!serverDb) return false;
+  try {
+    await updateDoc(doc(serverDb, 'photos', photoId), {
+      cloudinaryPublicId: input.cloudinaryPublicId.slice(0, 256),
+      imageUrl: input.imageUrl.slice(0, 1000),
+      caption: input.caption.trim().slice(0, 140),
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (err) {
+    console.warn('Firestore photo metadata update fell back to local store:', err);
+    return false;
+  }
+}
+
 export async function deletePhotoIndexInFirestore(photoId: string): Promise<boolean> {
   if (!serverDb) return false;
   try {

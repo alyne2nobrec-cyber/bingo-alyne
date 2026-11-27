@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Camera,
   Check,
+  Edit3,
   ImagePlus,
   QrCode,
   ShieldCheck,
@@ -13,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { uploadPhotoApi, voteOnPhotoApi } from '../services/gamesApi';
+import { editPhotoApi, uploadPhotoApi, voteOnPhotoApi } from '../services/gamesApi';
 import type { Participant } from '../shared/bingo';
 import type { PhotoEntryPublic, PublicPhotosState } from '../shared/games';
 import { playBingoFanfare, playTapSound } from '../utils/sound';
@@ -79,6 +80,7 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
 }) => {
   const [subTab, setSubTab] = useState<'gallery' | 'ranking'>('gallery');
   const [showUploadModal, setShowUploadModal] = useState(false);
+  const [editingPhoto, setEditingPhoto] = useState<PhotoEntryPublic | null>(null);
   const [previewDataUrl, setPreviewDataUrl] = useState<string>('');
   const [caption, setCaption] = useState('');
   const [uploading, setUploading] = useState(false);
@@ -137,20 +139,52 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
     }
   }
 
+  function openUploadModal() {
+    setEditingPhoto(null);
+    setPreviewDataUrl('');
+    setCaption('');
+    setError(null);
+    setShowUploadModal(true);
+  }
+
+  function openEditModal(photo: PhotoEntryPublic) {
+    setEditingPhoto(photo);
+    setPreviewDataUrl('');
+    setCaption(photo.caption);
+    setError(null);
+    setLightboxPhoto(null);
+    setShowUploadModal(true);
+  }
+
   async function handleUploadSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!previewDataUrl || uploading) return;
+    if (uploading) return;
+    if (!editingPhoto && !previewDataUrl) return;
+
     setUploading(true);
     setError(null);
     try {
-      const res = await uploadPhotoApi(participant.id, previewDataUrl, caption);
-      onPhotosStateUpdate(res.state);
-      setShowUploadModal(false);
-      setPreviewDataUrl('');
-      setCaption('');
-      setFeedback('Foto enviada com sucesso para a galeria do Click & Awards!');
+      if (editingPhoto) {
+        const res = await editPhotoApi(participant.id, editingPhoto.id, {
+          ...(previewDataUrl ? { imageDataBase64: previewDataUrl } : {}),
+          caption,
+        });
+        onPhotosStateUpdate(res.state);
+        setShowUploadModal(false);
+        setEditingPhoto(null);
+        setPreviewDataUrl('');
+        setCaption('');
+        setFeedback('Foto e legenda atualizadas com sucesso!');
+      } else {
+        const res = await uploadPhotoApi(participant.id, previewDataUrl, caption);
+        onPhotosStateUpdate(res.state);
+        setShowUploadModal(false);
+        setPreviewDataUrl('');
+        setCaption('');
+        setFeedback('Foto enviada com sucesso para a galeria do Click & Awards!');
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao enviar foto.');
+      setError(err instanceof Error ? err.message : 'Erro ao salvar foto.');
     } finally {
       setUploading(false);
     }
@@ -233,10 +267,7 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
             <button
               type="button"
               disabled={!canUpload}
-              onClick={() => {
-                setError(null);
-                setShowUploadModal(true);
-              }}
+              onClick={openUploadModal}
               className="retro-btn min-h-[52px] px-6 py-3 rounded-2xl bg-[#D62828] hover:bg-[#B91C1C] disabled:opacity-50 disabled:cursor-not-allowed text-white font-display font-extrabold text-base border-2 border-[#4A0D12] retro-shadow-sm inline-flex items-center justify-center gap-2 cursor-pointer"
             >
               <Camera className="w-5 h-5" />
@@ -421,8 +452,24 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
                       </div>
 
                       {photo.isMine ? (
-                        <div className="px-3 py-2 rounded-xl bg-[#FDF5EA] border border-[#E4A59F] text-xs font-semibold text-[#6E474B]">
-                          Você não pode avaliar sua própria foto.
+                        <div className="space-y-2">
+                          <div className="px-3 py-2 rounded-xl bg-[#FDF5EA] border border-[#E4A59F] text-xs font-semibold text-[#6E474B]">
+                            {photo.canEdit
+                              ? 'Sua foto ainda não recebeu avaliações. Você pode editar a imagem ou a legenda.'
+                              : settings.status === 'open' && settings.uploadsOpen
+                                ? 'Você não pode avaliar sua própria foto. Como ela já recebeu avaliação, não pode mais ser editada.'
+                                : 'Você não pode avaliar sua própria foto.'}
+                          </div>
+                          {photo.canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(photo)}
+                              className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[#FFFDF9] hover:bg-[#FFE3EA] border-2 border-[#4A0D12] text-xs font-bold text-[#2B1215] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5 text-[#D62828]" />
+                              <span>Editar foto ou legenda</span>
+                            </button>
+                          )}
                         </div>
                       ) : (
                         <div className="space-y-2 pt-2 border-t border-[#E4A59F]/60">
@@ -534,7 +581,7 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
         )}
       </main>
 
-      {/* UPLOAD MODAL */}
+      {/* UPLOAD / EDIT MODAL */}
       {showUploadModal && (
         <div
           className="fixed inset-0 z-50 bg-[#2B1215]/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
@@ -544,8 +591,11 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
           <div className="relative w-full max-w-md bg-[#FDF5EA] border-2 border-[#4A0D12] rounded-3xl p-5 sm:p-6 retro-shadow-lg my-auto space-y-4">
             <button
               type="button"
-              onClick={() => setShowUploadModal(false)}
-              aria-label="Fechar envio de foto"
+              onClick={() => {
+                setShowUploadModal(false);
+                setEditingPhoto(null);
+              }}
+              aria-label="Fechar janela de foto"
               className="absolute top-3.5 right-3.5 w-11 h-11 rounded-xl flex items-center justify-center text-[#6E474B] hover:text-[#2B1215] cursor-pointer"
             >
               <X className="w-5 h-5" />
@@ -553,10 +603,12 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
 
             <div>
               <h2 className="font-display text-2xl font-extrabold text-[#D62828]">
-                Enviar foto da festa
+                {editingPhoto ? 'Editar foto ou legenda' : 'Enviar foto da festa'}
               </h2>
               <p className="mt-1 text-xs sm:text-sm text-[#6E474B]">
-                Você pode enviar até {settings.maxPhotosPerParticipant} fotos (JPG, PNG ou WebP).
+                {editingPhoto
+                  ? 'Edição liberada enquanto nenhuma avaliação tiver sido feita nesta foto.'
+                  : `Você pode enviar até ${settings.maxPhotosPerParticipant} fotos (JPG, PNG ou WebP).`}
               </p>
             </div>
 
@@ -583,7 +635,7 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
                 className="min-h-[52px] px-3 py-2.5 rounded-xl bg-[#FF9EB5] hover:bg-[#ff8aa6] border-2 border-[#4A0D12] font-bold text-xs sm:text-sm text-[#2B1215] inline-flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Camera className="w-4 h-4 shrink-0" />
-                <span>Tirar foto</span>
+                <span>{editingPhoto ? 'Tirar nova foto' : 'Tirar foto'}</span>
               </button>
               <button
                 type="button"
@@ -591,15 +643,16 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
                 className="min-h-[52px] px-3 py-2.5 rounded-xl bg-[#FFFDF9] hover:bg-[#FFE3EA] border-2 border-[#4A0D12] font-bold text-xs sm:text-sm text-[#2B1215] inline-flex items-center justify-center gap-2 cursor-pointer"
               >
                 <ImagePlus className="w-4 h-4 shrink-0" />
-                <span>Da galeria</span>
+                <span>{editingPhoto ? 'Trocar da galeria' : 'Da galeria'}</span>
               </button>
             </div>
 
-            {previewDataUrl && (
+            {(previewDataUrl || editingPhoto) && (
               <form onSubmit={handleUploadSubmit} className="space-y-3">
                 <img
-                  src={previewDataUrl}
+                  src={previewDataUrl || editingPhoto?.imageUrl}
                   alt="Pré-visualização da foto"
+                  referrerPolicy="no-referrer"
                   className="w-full max-h-64 object-cover rounded-2xl border-2 border-[#4A0D12]"
                 />
                 <div>
@@ -617,6 +670,12 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
                   />
                 </div>
 
+                {error && (
+                  <p role="alert" className="text-xs font-bold text-[#D62828]">
+                    {error}
+                  </p>
+                )}
+
                 <p className="text-[11px] text-[#6E474B] leading-relaxed">
                   Aviso: as fotos enviadas ficam visíveis na galeria para todos os convidados da festa durante a competição.
                 </p>
@@ -627,7 +686,13 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
                   className="retro-btn w-full min-h-[52px] px-5 py-3 rounded-xl bg-[#D62828] hover:bg-[#B91C1C] disabled:opacity-60 text-white font-display font-extrabold text-base border-2 border-[#4A0D12] retro-shadow-sm inline-flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Upload className="w-4 h-4" />
-                  <span>{uploading ? 'Enviando...' : 'Publicar foto na competição'}</span>
+                  <span>
+                    {uploading
+                      ? 'Salvando...'
+                      : editingPhoto
+                        ? 'Salvar alterações'
+                        : 'Publicar foto na competição'}
+                  </span>
                 </button>
               </form>
             )}
@@ -678,6 +743,17 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
                 </p>
               )}
             </div>
+
+            {lightboxPhoto.isMine && lightboxPhoto.canEdit && (
+              <button
+                type="button"
+                onClick={() => openEditModal(lightboxPhoto)}
+                className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-[#FFFDF9] hover:bg-[#FFE3EA] border-2 border-[#4A0D12] text-xs sm:text-sm font-bold text-[#2B1215] inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Edit3 className="w-4 h-4 text-[#D62828]" />
+                <span>Editar foto ou legenda</span>
+              </button>
+            )}
 
             {!lightboxPhoto.isMine &&
               canVote &&

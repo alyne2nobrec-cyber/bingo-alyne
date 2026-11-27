@@ -50,6 +50,7 @@ import {
   createPhotoIndexInFirestore,
   deletePhotoIndexInFirestore,
   fetchAllPhotoIndexesFromFirestore,
+  updatePhotoMetadataInFirestore,
   updatePhotoScoreInFirestore,
 } from './photoFirestoreIndex';
 
@@ -1227,6 +1228,11 @@ export function getPublicPhotosState(participantId: string | null): PublicPhotos
       const ownerName = resolvePhotoOwnerName(entry);
       const isMine = participantId === entry.participantId;
       const myVote = participantId && voteMap[participantId] ? voteMap[participantId] : null;
+      const canEdit =
+        isMine &&
+        settings.status === 'open' &&
+        settings.uploadsOpen &&
+        values.length === 0;
 
       return {
         id: entry.id,
@@ -1240,6 +1246,7 @@ export function getPublicPhotosState(participantId: string | null): PublicPhotos
         voteCount: exposeScores ? values.length : null,
         myVote,
         isMine,
+        canEdit,
       };
     });
 
@@ -1400,6 +1407,159 @@ export async function uploadPhotoEntry(input: {
     voteCount: 0,
     myVote: null,
     isMine: true,
+    canEdit: true,
+  };
+}
+
+export async function editPhotoEntry(input: {
+  participantId: string;
+  photoId: string;
+  imageDataBase64?: string;
+  caption?: string;
+}): Promise<PhotoEntryPublic> {
+  const p = store.participants[input.participantId];
+  if (!p) {
+    throw new Error('Identifique-se antes de editar uma foto.');
+  }
+  const { settings } = store.photos;
+  if (settings.status !== 'open' || !settings.uploadsOpen) {
+    throw new Error('A edição de fotos está bloqueada pela organização no momento.');
+  }
+
+  const entryIdx = store.photos.entries.findIndex((e) => e.id === input.photoId);
+  if (entryIdx === -1) {
+    throw new Error('Foto não encontrada.');
+  }
+  const entry = store.photos.entries[entryIdx];
+  if (entry.participantId !== input.participantId) {
+    throw new Error('Você só pode editar suas próprias fotos.');
+  }
+
+  const existingVotes = Object.keys(store.photos.votes[input.photoId] ?? {}).length;
+  if (existingVotes > 0) {
+    throw new Error('Esta foto já recebeu avaliações e não pode mais ser editada.');
+  }
+
+  const hasNewImage =
+    typeof input.imageDataBase64 === 'string' && input.imageDataBase64.trim().length > 0;
+  const hasNewCaption = typeof input.caption === 'string';
+  if (!hasNewImage && !hasNewCaption) {
+    throw new Error('Envie uma nova foto ou altere a legenda.');
+  }
+
+  let nextCloudinaryPublicId = entry.cloudinaryPublicId || `local:${entry.filename || entry.id}`;
+  let nextImageUrl = resolvePhotoImageUrl(entry);
+  let nextFilename = entry.filename;
+  const previousCloudinaryPublicId = entry.cloudinaryPublicId;
+  const previousFilename = entry.filename;
+
+  if (hasNewImage) {
+    const raw = input.imageDataBase64!.trim();
+    const base64Payload = raw.includes(',') ? raw.split(',')[1] : raw;
+    if (!base64Payload) {
+      throw new Error('Selecione uma imagem válida.');
+    }
+
+    const buf = Buffer.from(base64Payload, 'base64');
+    if (buf.length === 0 || buf.length > MAX_PHOTO_BYTES) {
+      throw new Error('A imagem deve ter no máximo 8 MB.');
+    }
+
+    const ext = detectImageExtension(buf);
+    if (!ext) {
+      throw new Error('Formato não suportado. Envie uma foto JPG, PNG ou WebP.');
+    }
+
+    const mimeType =
+      ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+    const versionSuffix = Date.now().toString(36);
+    const uploadPublicId = `${entry.id}-${versionSuffix}`;
+
+    if (isCloudinaryConfigured()) {
+      const uploaded = await uploadImageToCloudinary(buf, {
+        publicId: uploadPublicId,
+        folder: 'alyne-games/click-awards',
+        mimeType,
+      });
+      nextCloudinaryPublicId = uploaded.publicId;
+      nextImageUrl = uploaded.secureUrl;
+      nextFilename = undefined;
+    } else {
+      const localFilename = `${uploadPublicId}.${ext}`;
+      const filePath = path.resolve(UPLOADS_DIR, localFilename);
+      if (!filePath.startsWith(UPLOADS_DIR + path.sep)) {
+        throw new Error('Caminho de arquivo inválido.');
+      }
+      await fs.promises.writeFile(filePath, buf);
+      nextCloudinaryPublicId = `local:${localFilename}`;
+      nextImageUrl = `/api/photos/image/${localFilename}`;
+      nextFilename = localFilename;
+    }
+
+    // Re-check votes after async upload to avoid race condition
+    if (Object.keys(store.photos.votes[input.photoId] ?? {}).length > 0) {
+      if (nextCloudinaryPublicId && !nextCloudinaryPublicId.startsWith('local:')) {
+        await deleteImageFromCloudinary(nextCloudinaryPublicId).catch(() => {});
+      }
+      if (nextFilename) {
+        const orphanPath = path.resolve(UPLOADS_DIR, nextFilename);
+        if (orphanPath.startsWith(UPLOADS_DIR + path.sep)) {
+          fs.promises.unlink(orphanPath).catch(() => {});
+        }
+      }
+      throw new Error('Esta foto recebeu uma avaliação durante o envio e não pode mais ser editada.');
+    }
+  }
+
+  const nextCaption = hasNewCaption
+    ? input.caption!.trim().slice(0, 140)
+    : entry.caption;
+
+  store.photos.entries[entryIdx] = {
+    ...entry,
+    ownerName: p.name,
+    cloudinaryPublicId: nextCloudinaryPublicId,
+    imageUrl: nextImageUrl,
+    filename: nextFilename,
+    caption: nextCaption,
+  };
+  schedulePersist();
+
+  if (hasNewImage) {
+    if (
+      previousCloudinaryPublicId &&
+      !previousCloudinaryPublicId.startsWith('local:') &&
+      previousCloudinaryPublicId !== nextCloudinaryPublicId
+    ) {
+      await deleteImageFromCloudinary(previousCloudinaryPublicId).catch(() => {});
+    }
+    if (previousFilename && previousFilename !== nextFilename) {
+      const oldPath = path.resolve(UPLOADS_DIR, previousFilename);
+      if (oldPath.startsWith(UPLOADS_DIR + path.sep)) {
+        fs.promises.unlink(oldPath).catch(() => {});
+      }
+    }
+  }
+
+  await updatePhotoMetadataInFirestore(entry.id, {
+    cloudinaryPublicId: nextCloudinaryPublicId,
+    imageUrl: nextImageUrl,
+    caption: nextCaption,
+  });
+
+  return {
+    id: entry.id,
+    participantId: entry.participantId,
+    authorName: p.name,
+    cloudinaryPublicId: nextCloudinaryPublicId,
+    imageUrl: nextImageUrl,
+    caption: nextCaption,
+    createdAt: entry.createdAt,
+    totalScore: 0,
+    voteCount: 0,
+    myVote: null,
+    isMine: true,
+    canEdit: true,
   };
 }
 
