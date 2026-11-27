@@ -110,7 +110,8 @@ export default function App() {
         if (
           err.message.includes('permission') ||
           err.message.includes('PERMISSION_DENIED') ||
-          err.message.includes('Missing or insufficient permissions')
+          err.message.includes('Missing or insufficient permissions') ||
+          err.message.includes('não configurado')
         ) {
           setFirestoreNeedsRules(true);
         } else {
@@ -155,7 +156,8 @@ export default function App() {
         if (
           err.message.includes('permission') ||
           err.message.includes('PERMISSION_DENIED') ||
-          err.message.includes('Missing or insufficient permissions')
+          err.message.includes('Missing or insufficient permissions') ||
+          err.message.includes('não configurado')
         ) {
           setFirestoreNeedsRules(true);
         } else {

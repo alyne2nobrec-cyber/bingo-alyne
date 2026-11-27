@@ -2,24 +2,30 @@ import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import { getFirestore, doc, getDocFromServer, type Firestore } from 'firebase/firestore';
 
 export const firebaseConfig = {
-  apiKey: import.meta.env?.VITE_FIREBASE_API_KEY || 'AIzaSyB0-jZ7M_Y6nTQEGNIjWt5jLY769Yry1ZA',
-  authDomain: import.meta.env?.VITE_FIREBASE_AUTH_DOMAIN || 'brincadeiras-92244.firebaseapp.com',
-  projectId: import.meta.env?.VITE_FIREBASE_PROJECT_ID || 'brincadeiras-92244',
-  storageBucket:
-    import.meta.env?.VITE_FIREBASE_STORAGE_BUCKET || 'brincadeiras-92244.firebasestorage.app',
-  messagingSenderId: import.meta.env?.VITE_FIREBASE_MESSAGING_SENDER_ID || '685311919323',
-  appId: import.meta.env?.VITE_FIREBASE_APP_ID || '1:685311919323:web:ba3cafdfc99cc900e4b8fe',
+  apiKey: import.meta.env?.VITE_FIREBASE_API_KEY || '',
+  authDomain: import.meta.env?.VITE_FIREBASE_AUTH_DOMAIN || '',
+  projectId: import.meta.env?.VITE_FIREBASE_PROJECT_ID || '',
+  storageBucket: import.meta.env?.VITE_FIREBASE_STORAGE_BUCKET || '',
+  messagingSenderId: import.meta.env?.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
+  appId: import.meta.env?.VITE_FIREBASE_APP_ID || '',
 };
 
-export const firebaseApp: FirebaseApp =
-  getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
+export const isFirebaseConfigured = Boolean(
+  firebaseConfig.apiKey && firebaseConfig.projectId,
+);
 
-export const db: Firestore = getFirestore(firebaseApp);
+export const firebaseApp: FirebaseApp | null = isFirebaseConfigured
+  ? getApps().length > 0
+    ? getApps()[0]
+    : initializeApp(firebaseConfig)
+  : null;
+
+export const db: Firestore | null = firebaseApp ? getFirestore(firebaseApp) : null;
 
 let connectionChecked = false;
 
 export async function testFirestoreConnection(): Promise<void> {
-  if (connectionChecked || typeof window === 'undefined') return;
+  if (connectionChecked || typeof window === 'undefined' || !db) return;
   connectionChecked = true;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));

@@ -17,17 +17,22 @@ const SESSION_SECRET =
     : crypto.randomBytes(32).toString('hex');
 
 const firebaseConfig = {
-  apiKey: process.env.VITE_FIREBASE_API_KEY || 'AIzaSyB0-jZ7M_Y6nTQEGNIjWt5jLY769Yry1ZA',
-  authDomain: process.env.VITE_FIREBASE_AUTH_DOMAIN || 'brincadeiras-92244.firebaseapp.com',
-  projectId: process.env.VITE_FIREBASE_PROJECT_ID || 'brincadeiras-92244',
-  storageBucket:
-    process.env.VITE_FIREBASE_STORAGE_BUCKET || 'brincadeiras-92244.firebasestorage.app',
-  messagingSenderId: process.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '685311919323',
-  appId: process.env.VITE_FIREBASE_APP_ID || '1:685311919323:web:ba3cafdfc99cc900e4b8fe',
+  apiKey: process.env.VITE_FIREBASE_API_KEY || '',
+  authDomain: process.env.VITE_FIREBASE_AUTH_DOMAIN || '',
+  projectId: process.env.VITE_FIREBASE_PROJECT_ID || '',
+  storageBucket: process.env.VITE_FIREBASE_STORAGE_BUCKET || '',
+  messagingSenderId: process.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
+  appId: process.env.VITE_FIREBASE_APP_ID || '',
 };
 
-const firebaseApp = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
-const db = getFirestore(firebaseApp);
+const isFirebaseConfigured = Boolean(firebaseConfig.apiKey && firebaseConfig.projectId);
+
+const firebaseApp = isFirebaseConfigured
+  ? getApps().length > 0
+    ? getApps()[0]
+    : initializeApp(firebaseConfig)
+  : null;
+const db = firebaseApp ? getFirestore(firebaseApp) : null;
 
 interface AdminPinDoc {
   hash: string;
@@ -35,6 +40,7 @@ interface AdminPinDoc {
 }
 
 async function getStoredAdminPin(): Promise<AdminPinDoc | null> {
+  if (!db) return null;
   const snap = await getDoc(doc(db, 'config', 'admin'));
   if (!snap.exists()) return null;
   const data = snap.data();
@@ -168,6 +174,13 @@ app.post('/api/admin/claim-pin', async (req, res) => {
     const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
     if (pin.length < 4 || pin.length > 64) {
       res.status(400).json({ error: 'Escolha um PIN ou senha com 4 a 64 caracteres.' });
+      return;
+    }
+
+    if (!db) {
+      res.status(503).json({
+        error: 'Configure as variáveis do Firebase (VITE_FIREBASE_*) ou defina ORGANIZER_PIN no ambiente.',
+      });
       return;
     }
 
