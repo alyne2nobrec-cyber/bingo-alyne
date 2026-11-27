@@ -1,0 +1,171 @@
+{
+  "entities": {
+    "GameState": {
+      "title": "GameState",
+      "description": "Global state of the current Bingo round.",
+      "type": "object",
+      "properties": {
+        "roundNumber": {
+          "type": "integer",
+          "description": "Current active round number starting at 1."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "closed"],
+          "description": "Whether guests can currently mark cells and claim Bingo."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last game state update."
+        }
+      },
+      "required": ["roundNumber", "status", "updatedAt"]
+    },
+    "Participant": {
+      "title": "Participant",
+      "description": "A party guest and their unique 5x5 Bingo card for the current round.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roundNumber": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "nameNormalized": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "recoveryCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 16
+        },
+        "card": {
+          "type": "array",
+          "description": "25 strings representing the 5x5 grid with LIVRE at index 12."
+        },
+        "cardSignature": {
+          "type": "string",
+          "maxLength": 2500
+        },
+        "marked": {
+          "type": "array",
+          "description": "Sorted list of marked cell indices (0..24), always including 12."
+        },
+        "claimStatus": {
+          "type": "string",
+          "enum": ["none", "pending", "validated", "rejected"]
+        },
+        "winningLine": {
+          "type": "object",
+          "description": "Optional winning line object { label, indices }."
+        },
+        "claimAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "roundNumber",
+        "name",
+        "nameNormalized",
+        "recoveryCode",
+        "card",
+        "cardSignature",
+        "marked",
+        "claimStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Winner": {
+      "title": "Winner",
+      "description": "Validated Bingo winner record across rounds.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roundNumber": {
+          "type": "integer"
+        },
+        "participantId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128
+        },
+        "participantName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "winningLineLabel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "winningLineIndices": {
+          "type": "array"
+        },
+        "card": {
+          "type": "array"
+        },
+        "marked": {
+          "type": "array"
+        },
+        "validatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "roundNumber",
+        "participantId",
+        "participantName",
+        "winningLineLabel",
+        "winningLineIndices",
+        "card",
+        "marked",
+        "validatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/game/current": {
+      "schema": { "$ref": "#/entities/GameState" },
+      "description": "Singleton document holding current round number and active/closed status."
+    },
+    "/participants/{participantId}": {
+      "schema": { "$ref": "#/entities/Participant" },
+      "description": "Individual Bingo cards and marked cell progress for party guests."
+    },
+    "/winners/{winnerId}": {
+      "schema": { "$ref": "#/entities/Winner" },
+      "description": "History of organizer-validated Bingo winners."
+    }
+  }
+}

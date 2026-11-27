@@ -1,0 +1,68 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+:root {
+  --party-cream: #fdf5ea;
+  --party-cream-deep: #f6e7d3;
+  --party-ivory: #fffdf9;
+  --party-red: #d62828;
+  --party-red-dark: #a61b1b;
+  --party-maroon: #4a0d12;
+  --party-pink: #ff9eb5;
+  --party-pink-soft: #ffe3ea;
+  --party-ink: #2b1215;
+  --party-muted: #6e474b;
+  --party-gold: #f59e0b;
+}
+
+html,
+body {
+  background-color: var(--party-cream);
+  color: var(--party-ink);
+  font-family: var(--font-sans);
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  background-image:
+    radial-gradient(circle at 12% 10%, rgba(255, 158, 181, 0.22) 0%, transparent 38%),
+    radial-gradient(circle at 88% 15%, rgba(214, 40, 40, 0.08) 0%, transparent 35%),
+    radial-gradient(circle at 50% 90%, rgba(255, 158, 181, 0.16) 0%, transparent 45%);
+  min-height: 100dvh;
+}
+
+.retro-shadow-sm {
+  box-shadow: 0 3px 0 0 var(--party-maroon);
+}
+
+.retro-shadow-md {
+  box-shadow: 0 5px 0 0 var(--party-maroon);
+}
+
+.retro-shadow-lg {
+  box-shadow: 0 7px 0 0 var(--party-maroon);
+}
+
+.retro-btn {
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 140ms ease;
+}
+
+.retro-btn:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow: 0 2px 0 0 var(--party-maroon);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .retro-btn,
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

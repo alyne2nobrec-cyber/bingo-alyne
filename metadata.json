@@ -1,0 +1,8 @@
+{
+  "name": "Bingo da Alyne",
+  "description": "Bingo interativo de aniversário e chá de casa nova da Alyne com cartelas 5x5 digitais, QR Code e painel da organizadora.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

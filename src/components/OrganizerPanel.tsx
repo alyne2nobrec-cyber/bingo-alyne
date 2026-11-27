@@ -1,0 +1,894 @@
+import React, { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
+import {
+  ArrowLeft,
+  Award,
+  Check,
+  Copy,
+  Download,
+  Eye,
+  Lock,
+  Power,
+  QrCode,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Trophy,
+  Users,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {
+  rejectClaimInFirestore,
+  resetAllGameInFirestore,
+  setGameStatusInFirestore,
+  startNewRoundInFirestore,
+  subscribeAdminParticipants,
+  validateWinnerInFirestore,
+} from '../services/bingoFirestore';
+import {
+  MARKABLE_CELLS_COUNT,
+  findWinningLines,
+  type Participant,
+  type PublicGameState,
+} from '../shared/bingo';
+import { BingoCardGrid } from './BingoCardGrid';
+import { RetroBrandMark } from './RetroBrandMark';
+
+interface OrganizerPanelProps {
+  gameState: PublicGameState;
+  adminToken: string | null;
+  onAdminTokenChange: (token: string | null) => void;
+  onBackToGame: () => void;
+}
+
+type AdminTab = 'claims' | 'participants' | 'winners' | 'qrcode';
+
+export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
+  gameState,
+  adminToken,
+  onAdminTokenChange,
+  onBackToGame,
+}) => {
+  const [authStatus, setAuthStatus] = useState<{
+    configured: boolean;
+    mode: 'env' | 'claimed' | 'unconfigured';
+  } | null>(null);
+  const [pinInput, setPinInput] = useState('');
+  const [pinConfirmInput, setPinConfirmInput] = useState('');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+
+  const [tab, setTab] = useState<AdminTab>('claims');
+  const [participants, setParticipants] = useState<Participant[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedParticipantId, setSelectedParticipantId] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [confirmResetAll, setConfirmResetAll] = useState(false);
+
+  const [qrDataUrl, setQrDataUrl] = useState('');
+  const [copiedLink, setCopiedLink] = useState(false);
+  const partyUrl = typeof window !== 'undefined' ? window.location.origin : '';
+
+  useEffect(() => {
+    fetch('/api/admin/auth-status')
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) {
+          setAuthError(
+            data.error ||
+              'Publique as regras do arquivo firestore.rules no Console do Firebase para liberar o acesso.',
+          );
+          return;
+        }
+        setAuthStatus(data);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!partyUrl) return;
+    QRCode.toDataURL(partyUrl, {
+      width: 600,
+      margin: 2,
+      color: { dark: '#4A0D12', light: '#FFFDF9' },
+    })
+      .then((url) => setQrDataUrl(url))
+      .catch(() => {});
+  }, [partyUrl]);
+
+  useEffect(() => {
+    if (!adminToken) return;
+    const unsub = subscribeAdminParticipants(
+      gameState.roundNumber,
+      (list) => setParticipants(list),
+      (err) => setFeedback(err.message),
+    );
+    return () => unsub();
+  }, [adminToken, gameState.roundNumber]);
+
+  const selectedParticipant =
+    participants.find((p) => p.id === selectedParticipantId) || null;
+  const winners = gameState.winners;
+
+  async function handleClaimPin(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = pinInput.trim();
+    if (clean.length < 4) {
+      setAuthError('Escolha um PIN com pelo menos 4 caracteres.');
+      return;
+    }
+    if (clean !== pinConfirmInput.trim()) {
+      setAuthError('Os dois PINs não coincidem.');
+      return;
+    }
+
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      const res = await fetch('/api/admin/claim-pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: clean }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthError(data.error || 'Erro ao configurar PIN.');
+        return;
+      }
+      setAuthStatus({ configured: true, mode: 'claimed' });
+      onAdminTokenChange(data.token);
+      setPinInput('');
+      setPinConfirmInput('');
+    } catch {
+      setAuthError('Erro de conexão ao salvar o PIN.');
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  async function handleLogin(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = pinInput.trim();
+    if (!clean) {
+      setAuthError('Digite o PIN da organização.');
+      return;
+    }
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: clean }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthError(data.error || 'PIN incorreto.');
+        return;
+      }
+      onAdminTokenChange(data.token);
+      setPinInput('');
+    } catch {
+      setAuthError('Erro de conexão ao entrar no painel.');
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  async function verifySessionAndRun(fn: () => Promise<void>, successMsg: string) {
+    if (!adminToken) return;
+    setActionBusy(true);
+    setFeedback(null);
+    try {
+      const verifyRes = await fetch('/api/admin/verify', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (verifyRes.status === 401) {
+        onAdminTokenChange(null);
+        return;
+      }
+      await fn();
+      setFeedback(successMsg);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      setFeedback(msg || 'Não foi possível concluir a ação.');
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  const pendingClaims = participants.filter((p) => p.claimStatus === 'pending');
+  const filteredParticipants = participants.filter((p) => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return p.name.toLowerCase().includes(q) || p.recoveryCode.toLowerCase().includes(q);
+  });
+
+  if (!adminToken) {
+    const isUnconfigured = authStatus && !authStatus.configured;
+
+    return (
+      <div className="min-h-[100dvh] flex flex-col">
+        <header className="border-b border-[#E4A59F]/70 bg-[#FDF5EA]">
+          <div className="max-w-5xl mx-auto px-4 h-14 flex items-center justify-between gap-4">
+            <RetroBrandMark compact />
+            <button
+              type="button"
+              onClick={onBackToGame}
+              className="inline-flex items-center gap-1.5 text-sm font-bold text-[#2B1215] hover:text-[#D62828] min-h-[44px] cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Voltar ao jogo</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 flex items-center justify-center px-4 py-10">
+          <div className="w-full max-w-md bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-3xl p-6 sm:p-8 retro-shadow-lg">
+            <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-[#D62828] text-white border-2 border-[#4A0D12] mb-4">
+              <Lock className="w-6 h-6" />
+            </div>
+
+            {isUnconfigured ? (
+              <form onSubmit={handleClaimPin} className="space-y-4">
+                <div>
+                  <h1 className="font-display text-2xl font-extrabold text-[#2B1215]">
+                    Configurar PIN da Organizadora
+                  </h1>
+                  <p className="mt-1 text-sm text-[#6E474B]">
+                    Primeiro acesso! Defina um PIN ou senha simples para proteger o painel da festa.
+                  </p>
+                </div>
+
+                <div>
+                  <label htmlFor="setup-pin" className="block text-sm font-bold text-[#2B1215] mb-1">
+                    Novo PIN (mínimo 4 dígitos/caracteres)
+                  </label>
+                  <input
+                    id="setup-pin"
+                    type="password"
+                    value={pinInput}
+                    onChange={(e) => setPinInput(e.target.value)}
+                    placeholder="Ex: 2026"
+                    className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#FDF5EA] border-2 border-[#E4A59F] focus:border-[#D62828] focus:outline-none text-base font-semibold"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="confirm-pin" className="block text-sm font-bold text-[#2B1215] mb-1">
+                    Confirmar PIN
+                  </label>
+                  <input
+                    id="confirm-pin"
+                    type="password"
+                    value={pinConfirmInput}
+                    onChange={(e) => setPinConfirmInput(e.target.value)}
+                    placeholder="Repita o PIN"
+                    className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#FDF5EA] border-2 border-[#E4A59F] focus:border-[#D62828] focus:outline-none text-base font-semibold"
+                  />
+                </div>
+
+                {authError && (
+                  <p role="alert" className="text-sm font-semibold text-[#D62828]">
+                    {authError}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={authLoading}
+                  className="retro-btn w-full min-h-[50px] px-5 py-3 rounded-xl bg-[#D62828] hover:bg-[#B91C1C] text-white font-display font-extrabold text-base border-2 border-[#4A0D12] retro-shadow-sm cursor-pointer"
+                >
+                  {authLoading ? 'Salvando...' : 'Definir PIN e entrar'}
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleLogin} className="space-y-4">
+                <div>
+                  <h1 className="font-display text-2xl font-extrabold text-[#2B1215]">
+                    Painel da Organizadora
+                  </h1>
+                  <p className="mt-1 text-sm text-[#6E474B]">
+                    Digite o PIN da organização para validar vencedores, ver participantes e controlar as rodadas.
+                  </p>
+                </div>
+
+                <div>
+                  <label htmlFor="admin-pin" className="block text-sm font-bold text-[#2B1215] mb-1">
+                    PIN de acesso
+                  </label>
+                  <input
+                    id="admin-pin"
+                    type="password"
+                    autoFocus
+                    value={pinInput}
+                    onChange={(e) => setPinInput(e.target.value)}
+                    placeholder="Digite o PIN"
+                    className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#FDF5EA] border-2 border-[#E4A59F] focus:border-[#D62828] focus:outline-none text-base font-semibold"
+                  />
+                </div>
+
+                {authError && (
+                  <p role="alert" className="text-sm font-semibold text-[#D62828]">
+                    {authError}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={authLoading}
+                  className="retro-btn w-full min-h-[50px] px-5 py-3 rounded-xl bg-[#D62828] hover:bg-[#B91C1C] text-white font-display font-extrabold text-base border-2 border-[#4A0D12] retro-shadow-sm cursor-pointer"
+                >
+                  {authLoading ? 'Verificando...' : 'Entrar no painel'}
+                </button>
+              </form>
+            )}
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-[100dvh] flex flex-col pb-12">
+      <header className="sticky top-0 z-30 border-b border-[#E4A59F]/70 bg-[#FDF5EA]/95 backdrop-blur-md">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <RetroBrandMark compact />
+            <span className="hidden sm:inline text-sm font-bold text-[#6E474B]">
+              · Painel da Organizadora
+            </span>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={onBackToGame}
+              className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-[#2B1215] hover:text-[#D62828] min-h-[44px] px-2 cursor-pointer whitespace-nowrap"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Voltar ao jogo</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onAdminTokenChange(null)}
+              className="inline-flex items-center gap-1 text-xs sm:text-sm font-semibold text-[#6E474B] hover:text-[#D62828] min-h-[44px] px-2 cursor-pointer whitespace-nowrap"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Sair</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-6 pt-5 space-y-6">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl p-4">
+            <p className="text-xs font-semibold text-[#6E474B]">Participantes</p>
+            <p className="mt-1 font-display text-2xl sm:text-3xl font-extrabold text-[#2B1215] tabular-nums">
+              {participants.length}
+            </p>
+          </div>
+          <div className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl p-4">
+            <p className="text-xs font-semibold text-[#6E474B]">Aguardando validação</p>
+            <p
+              className={`mt-1 font-display text-2xl sm:text-3xl font-extrabold tabular-nums ${
+                pendingClaims.length > 0 ? 'text-[#D62828]' : 'text-[#2B1215]'
+              }`}
+            >
+              {pendingClaims.length}
+            </p>
+          </div>
+          <div className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl p-4">
+            <p className="text-xs font-semibold text-[#6E474B]">Vencedores validados</p>
+            <p className="mt-1 font-display text-2xl sm:text-3xl font-extrabold text-[#2B1215] tabular-nums">
+              {winners.length}
+            </p>
+          </div>
+          <div className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl p-4">
+            <p className="text-xs font-semibold text-[#6E474B]">Rodada e status</p>
+            <p className="mt-1 font-display text-xl sm:text-2xl font-extrabold text-[#2B1215] tabular-nums">
+              Rodada {gameState.roundNumber} ·{' '}
+              <span className={gameState.status === 'closed' ? 'text-[#6E474B]' : 'text-[#D62828]'}>
+                {gameState.status === 'closed' ? 'Encerrado' : 'Ativo'}
+              </span>
+            </p>
+          </div>
+        </div>
+
+        <div
+          role="tablist"
+          aria-label="Seções do painel"
+          className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-1.5 bg-[#F6E7D3] border-2 border-[#4A0D12] rounded-2xl"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'claims'}
+            onClick={() => setTab('claims')}
+            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+              tab === 'claims'
+                ? 'bg-[#D62828] text-white'
+                : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
+            }`}
+          >
+            <Trophy className="w-4 h-4 shrink-0" />
+            <span>Validações ({pendingClaims.length})</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'participants'}
+            onClick={() => setTab('participants')}
+            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+              tab === 'participants'
+                ? 'bg-[#D62828] text-white'
+                : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
+            }`}
+          >
+            <Users className="w-4 h-4 shrink-0" />
+            <span>Participantes ({participants.length})</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'winners'}
+            onClick={() => setTab('winners')}
+            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+              tab === 'winners'
+                ? 'bg-[#D62828] text-white'
+                : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
+            }`}
+          >
+            <Award className="w-4 h-4 shrink-0" />
+            <span>Vencedores ({winners.length})</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'qrcode'}
+            onClick={() => setTab('qrcode')}
+            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+              tab === 'qrcode'
+                ? 'bg-[#D62828] text-white'
+                : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
+            }`}
+          >
+            <QrCode className="w-4 h-4 shrink-0" />
+            <span>QR Code</span>
+          </button>
+        </div>
+
+        {feedback && (
+          <div className="px-4 py-3 rounded-xl bg-[#FFE3EA] border-2 border-[#4A0D12] text-sm font-bold text-[#2B1215] flex items-center justify-between gap-2">
+            <span>{feedback}</span>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="text-xs underline cursor-pointer"
+            >
+              Fechar
+            </button>
+          </div>
+        )}
+
+        {tab === 'claims' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <div className="lg:col-span-8 space-y-4">
+              <h2 className="font-display text-xl font-extrabold text-[#2B1215]">
+                Solicitações de Bingo
+              </h2>
+
+              {pendingClaims.length === 0 ? (
+                <div className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl p-6 text-center">
+                  <p className="font-bold text-[#2B1215]">
+                    Nenhuma solicitação de Bingo aguardando conferência no momento.
+                  </p>
+                  <p className="mt-1 text-sm text-[#6E474B]">
+                    Quando um convidado tocar em “GRITEI BINGO! 🏆”, a cartela dele aparecerá aqui automaticamente.
+                  </p>
+                </div>
+              ) : (
+                pendingClaims.map((claim) => {
+                  const lines = findWinningLines(claim.marked);
+                  const activeLine = claim.winningLine || lines[0] || null;
+                  return (
+                    <div
+                      key={claim.id}
+                      className="bg-[#FFFDF9] border-2 border-[#D62828] rounded-3xl p-5 retro-shadow-md space-y-4"
+                    >
+                      <div>
+                        <h3 className="font-display text-2xl font-extrabold text-[#2B1215]">
+                          {claim.name}
+                        </h3>
+                        <p className="text-sm font-semibold text-[#6E474B] tabular-nums">
+                          Código {claim.recoveryCode} · {activeLine?.label ?? 'Linha completa'} ·{' '}
+                          {claim.markedCount} de {MARKABLE_CELLS_COUNT} casas
+                        </p>
+                      </div>
+
+                      <BingoCardGrid
+                        cells={claim.card}
+                        marked={claim.marked}
+                        highlightedIndices={activeLine?.indices}
+                        interactive={false}
+                        compactPreview
+                      />
+
+                      {activeLine && (
+                        <div className="bg-[#FDF5EA] border border-[#E4A59F] rounded-xl p-3 text-xs sm:text-sm text-[#2B1215]">
+                          <p className="font-bold mb-1">Frases marcadas na sequência:</p>
+                          <ul className="list-disc pl-5 space-y-0.5">
+                            {activeLine.indices.map((idx) => (
+                              <li key={idx}>{claim.card[idx]}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      <div className="flex flex-col sm:flex-row gap-3">
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={() =>
+                            verifySessionAndRun(
+                              () => validateWinnerInFirestore(claim),
+                              `Bingo de ${claim.name} validado com sucesso!`,
+                            )
+                          }
+                          className="retro-btn flex-1 min-h-[50px] px-5 py-3 rounded-xl bg-[#D62828] hover:bg-[#B91C1C] text-white font-display font-extrabold text-base border-2 border-[#4A0D12] retro-shadow-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+                        >
+                          <Check className="w-5 h-5" />
+                          <span>Validar vencedor</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={() =>
+                            verifySessionAndRun(
+                              () => rejectClaimInFirestore(claim.id),
+                              `Solicitação de ${claim.name} devolvida para conferência.`,
+                            )
+                          }
+                          className="min-h-[50px] px-5 py-3 rounded-xl bg-[#FFFDF9] hover:bg-[#FFE3EA] border-2 border-[#4A0D12] font-bold text-sm text-[#2B1215] inline-flex items-center justify-center gap-2 cursor-pointer"
+                        >
+                          <XCircle className="w-5 h-5 text-[#D62828]" />
+                          <span>Rejeitar</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <aside className="lg:col-span-4 space-y-4">
+              <div className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl p-5 space-y-3">
+                <h2 className="font-display text-lg font-extrabold text-[#2B1215]">
+                  Controles da festa
+                </h2>
+
+                {gameState.status === 'active' ? (
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={() =>
+                      verifySessionAndRun(
+                        () => setGameStatusInFirestore('closed'),
+                        'Bingo encerrado.',
+                      )
+                    }
+                    className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#FDF5EA] hover:bg-[#FFE3EA] border-2 border-[#4A0D12] font-bold text-sm text-[#2B1215] inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Power className="w-4 h-4 text-[#D62828]" />
+                    <span>Encerrar bingo</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={() =>
+                      verifySessionAndRun(
+                        () => setGameStatusInFirestore('active'),
+                        'Bingo reaberto!',
+                      )
+                    }
+                    className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#D62828] text-white border-2 border-[#4A0D12] font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Power className="w-4 h-4" />
+                    <span>Reabrir rodada atual</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() =>
+                    verifySessionAndRun(
+                      () => startNewRoundInFirestore(gameState.roundNumber),
+                      'Nova rodada iniciada! Novas cartelas foram distribuídas.',
+                    )
+                  }
+                  className="retro-btn w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#FF9EB5] hover:bg-[#ff8aa6] border-2 border-[#4A0D12] font-display font-extrabold text-sm text-[#2B1215] retro-shadow-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span>Iniciar nova rodada</span>
+                </button>
+                <p className="text-xs text-[#6E474B]">
+                  Gera cartelas novas para todos os convidados mantendo o histórico de vencedores.
+                </p>
+
+                <div className="pt-3 border-t border-[#E4A59F]/60">
+                  {!confirmResetAll ? (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetAll(true)}
+                      className="w-full min-h-[44px] px-4 py-2 rounded-xl text-sm font-bold text-[#D62828] hover:bg-[#FFE3EA] inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      <span>Reiniciar bingo do zero</span>
+                    </button>
+                  ) : (
+                    <div className="space-y-2 bg-[#FFE3EA] border border-[#D62828] rounded-xl p-3">
+                      <p className="text-xs font-bold text-[#2B1215]">
+                        Tem certeza? Isso apaga participantes e vencedores e volta para a Rodada 1.
+                      </p>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={() => {
+                            setConfirmResetAll(false);
+                            verifySessionAndRun(
+                              () => resetAllGameInFirestore(),
+                              'Bingo reiniciado do zero!',
+                            );
+                          }}
+                          className="flex-1 min-h-[40px] rounded-lg bg-[#D62828] text-white text-xs font-bold cursor-pointer"
+                        >
+                          Sim, reiniciar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmResetAll(false)}
+                          className="flex-1 min-h-[40px] rounded-lg bg-[#FFFDF9] border border-[#4A0D12] text-xs font-bold cursor-pointer"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </aside>
+          </div>
+        )}
+
+        {tab === 'participants' && (
+          <div className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <h2 className="font-display text-xl font-extrabold text-[#2B1215]">
+                Participantes da Rodada {gameState.roundNumber}
+              </h2>
+              <div className="relative w-full sm:w-72">
+                <Search className="w-4 h-4 text-[#6E474B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Buscar por nome ou código..."
+                  className="w-full min-h-[44px] pl-10 pr-4 py-2 rounded-xl bg-[#FFFDF9] border-2 border-[#E4A59F] focus:border-[#D62828] focus:outline-none text-sm font-medium"
+                />
+              </div>
+            </div>
+
+            {filteredParticipants.length === 0 ? (
+              <div className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl p-6 text-center text-sm text-[#6E474B]">
+                Nenhum participante encontrado.
+              </div>
+            ) : (
+              <div className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl overflow-hidden divide-y divide-[#E4A59F]/60">
+                {filteredParticipants.map((p) => {
+                  const pWinningLines = findWinningLines(p.marked);
+                  return (
+                    <div
+                      key={p.id}
+                      className="p-4 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-baseline gap-2">
+                          <span className="font-display font-extrabold text-base text-[#2B1215]">
+                            {p.name}
+                          </span>
+                          <span className="font-mono text-xs font-semibold text-[#6E474B]">
+                            {p.recoveryCode}
+                          </span>
+                        </div>
+                        <p className="text-xs sm:text-sm text-[#6E474B] tabular-nums">
+                          {p.markedCount} de {MARKABLE_CELLS_COUNT} casas marcadas
+                          {p.claimStatus === 'pending' && ' · Solicitou validação!'}
+                          {p.claimStatus === 'validated' && ' · Vencedor validado 🏆'}
+                          {p.claimStatus === 'none' &&
+                            pWinningLines.length > 0 &&
+                            ' · Linha completa (não gritou ainda)'}
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setSelectedParticipantId(p.id)}
+                        className="min-h-[44px] px-4 py-2 rounded-xl bg-[#FDF5EA] hover:bg-[#FFE3EA] border-2 border-[#4A0D12] text-xs sm:text-sm font-bold text-[#2B1215] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                      >
+                        <Eye className="w-4 h-4 text-[#D62828]" />
+                        <span>Ver cartela</span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'winners' && (
+          <div className="space-y-4">
+            <h2 className="font-display text-xl font-extrabold text-[#2B1215]">
+              Histórico de Vencedores
+            </h2>
+            {winners.length === 0 ? (
+              <div className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl p-6 text-center text-sm text-[#6E474B]">
+                Ainda não há vencedores validados nesta festa.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {winners.map((w) => (
+                  <div
+                    key={w.id}
+                    className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl p-5 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-bold text-[#D62828] tabular-nums">
+                          Rodada {w.roundNumber} · {w.winningLineLabel}
+                        </p>
+                        <h3 className="font-display text-xl font-extrabold text-[#2B1215]">
+                          🏆 {w.participantName}
+                        </h3>
+                      </div>
+                      <span className="text-xs font-medium text-[#6E474B] tabular-nums">
+                        {new Date(w.validatedAt).toLocaleTimeString('pt-BR', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                    <BingoCardGrid
+                      cells={w.card}
+                      marked={w.marked}
+                      highlightedIndices={w.winningLineIndices}
+                      interactive={false}
+                      compactPreview
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'qrcode' && (
+          <div className="max-w-md mx-auto bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-3xl p-6 sm:p-8 text-center retro-shadow-md">
+            <h2 className="font-display text-2xl font-extrabold text-[#D62828]">
+              QR Code para os convidados
+            </h2>
+            <p className="mt-1 text-sm text-[#6E474B]">
+              Imprima ou exiba na tela da festa para os convidados entrarem direto pelo celular.
+            </p>
+
+            <div className="mt-5 inline-flex bg-[#FDF5EA] border-2 border-[#4A0D12] rounded-2xl p-4">
+              {qrDataUrl && (
+                <img
+                  src={qrDataUrl}
+                  alt="QR Code do Bingo da Alyne"
+                  className="w-60 h-60 rounded-lg"
+                />
+              )}
+            </div>
+
+            <p className="mt-3 text-xs font-mono text-[#6E474B] break-all">{partyUrl}</p>
+
+            <div className="mt-5 flex flex-col gap-2.5">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(partyUrl);
+                    setCopiedLink(true);
+                    setTimeout(() => setCopiedLink(false), 2000);
+                  } catch {
+                    // Ignore
+                  }
+                }}
+                className="retro-btn w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#D62828] text-white font-display font-extrabold text-sm border-2 border-[#4A0D12] retro-shadow-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {copiedLink ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                <span>{copiedLink ? 'Link copiado!' : 'Copiar link da festa'}</span>
+              </button>
+
+              {qrDataUrl && (
+                <a
+                  href={qrDataUrl}
+                  download="qrcode-bingo-da-alyne.png"
+                  className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#FDF5EA] hover:bg-[#FFE3EA] border-2 border-[#4A0D12] font-bold text-sm text-[#2B1215] inline-flex items-center justify-center gap-2"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Baixar QR Code em alta resolução</span>
+                </a>
+              )}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {selectedParticipant && (
+        <div
+          className="fixed inset-0 z-50 bg-[#2B1215]/70 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="relative w-full max-w-lg bg-[#FDF5EA] border-2 border-[#4A0D12] rounded-3xl p-5 sm:p-6 retro-shadow-lg my-auto space-y-4">
+            <button
+              type="button"
+              onClick={() => setSelectedParticipantId(null)}
+              aria-label="Fechar cartela"
+              className="absolute top-3.5 right-3.5 w-11 h-11 rounded-xl flex items-center justify-center text-[#6E474B] hover:text-[#2B1215] cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div>
+              <h3 className="font-display text-2xl font-extrabold text-[#2B1215]">
+                {selectedParticipant.name}
+              </h3>
+              <p className="text-sm font-semibold text-[#6E474B] tabular-nums">
+                Código {selectedParticipant.recoveryCode} · {selectedParticipant.markedCount} de{' '}
+                {MARKABLE_CELLS_COUNT} casas marcadas
+              </p>
+            </div>
+
+            <BingoCardGrid
+              cells={selectedParticipant.card}
+              marked={selectedParticipant.marked}
+              winningLines={findWinningLines(selectedParticipant.marked)}
+              interactive={false}
+              compactPreview
+            />
+
+            {findWinningLines(selectedParticipant.marked).length > 0 &&
+              selectedParticipant.claimStatus !== 'validated' && (
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() =>
+                    verifySessionAndRun(
+                      () => validateWinnerInFirestore(selectedParticipant),
+                      `Bingo de ${selectedParticipant.name} validado!`,
+                    )
+                  }
+                  className="retro-btn w-full min-h-[48px] px-5 py-3 rounded-xl bg-[#D62828] text-white font-display font-extrabold text-sm border-2 border-[#4A0D12] retro-shadow-sm cursor-pointer"
+                >
+                  Validar como vencedor
+                </button>
+              )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
