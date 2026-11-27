@@ -221,6 +221,16 @@ export async function editPhotoApi(
   );
 }
 
+export async function deletePhotoApi(participantId: string, photoId: string) {
+  return apiJson<{ state: PublicPhotosState }>(
+    `/api/photos/${encodeURIComponent(photoId)}`,
+    {
+      method: 'DELETE',
+      body: JSON.stringify({ participantId }),
+    },
+  );
+}
+
 export async function voteOnPhotoApi(participantId: string, photoId: string, score: number) {
   return apiJson<{ state: PublicPhotosState }>('/api/photos/vote', {
     method: 'POST',
@@ -292,6 +302,16 @@ export async function editCorreioMessageApi(participantId: string, content: stri
     method: 'PUT',
     body: JSON.stringify({ participantId, content }),
   });
+}
+
+export async function deleteCorreioMessageApi(participantId: string, messageId: string) {
+  return apiJson<{ state: PublicCorreioState }>(
+    `/api/correio/message/${encodeURIComponent(messageId)}`,
+    {
+      method: 'DELETE',
+      body: JSON.stringify({ participantId }),
+    },
+  );
 }
 
 export async function voteOnCorreioApi(participantId: string, messageId: string, score: number) {

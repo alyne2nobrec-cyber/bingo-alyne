@@ -16,6 +16,8 @@ import {
   createQuizQuestion,
   declareCorreioWinner,
   declarePhotoWinner,
+  deleteCorreioMessageByOwner,
+  deletePhotoEntryByOwner,
   deleteQuizQuestion,
   editCorreioMessage,
   editPhotoEntry,
@@ -677,6 +679,32 @@ app.put('/api/photos/:id', async (req, res) => {
   }
 });
 
+app.delete('/api/photos/:id', async (req, res) => {
+  try {
+    const participantId =
+      typeof req.body?.participantId === 'string'
+        ? req.body.participantId
+        : typeof req.query.participantId === 'string'
+          ? req.query.participantId
+          : '';
+    await deletePhotoEntryByOwner(participantId, req.params.id);
+    broadcastPhotosUpdate();
+    res.json({ state: getPublicPhotosState(participantId) });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Erro ao excluir foto.';
+    const code = msg.includes('recebeu avaliações')
+      ? 409
+      : msg.includes('próprias fotos') || msg.includes('bloqueada')
+        ? 403
+        : msg.includes('Identifique-se')
+          ? 401
+          : msg.includes('não encontrada')
+            ? 404
+            : 400;
+    res.status(code).json({ error: msg });
+  }
+});
+
 app.post('/api/photos/vote', async (req, res) => {
   try {
     const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
@@ -821,6 +849,40 @@ app.put('/api/correio/message', (req, res) => {
   } catch (err) {
     res.status(403).json({ error: err instanceof Error ? err.message : 'Erro ao editar mensagem.' });
   }
+});
+
+function handleDeleteCorreioMessage(req: Request, res: Response, messageId?: string) {
+  try {
+    const participantId =
+      typeof req.body?.participantId === 'string'
+        ? req.body.participantId
+        : typeof req.query.participantId === 'string'
+          ? req.query.participantId
+          : '';
+    deleteCorreioMessageByOwner(participantId, messageId);
+    broadcastCorreioUpdate();
+    res.json({ state: getPublicCorreioState(participantId) });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Erro ao excluir mensagem.';
+    const code = msg.includes('recebeu avaliações')
+      ? 409
+      : msg.includes('própria mensagem') || msg.includes('bloqueada')
+        ? 403
+        : msg.includes('Identifique-se')
+          ? 401
+          : msg.includes('não encontrada')
+            ? 404
+            : 400;
+    res.status(code).json({ error: msg });
+  }
+}
+
+app.delete('/api/correio/message', (req, res) => {
+  handleDeleteCorreioMessage(req, res);
+});
+
+app.delete('/api/correio/message/:id', (req, res) => {
+  handleDeleteCorreioMessage(req, res, req.params.id);
 });
 
 app.post('/api/correio/vote', (req, res) => {

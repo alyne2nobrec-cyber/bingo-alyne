@@ -283,6 +283,7 @@ export interface PhotoEntryPublic {
   myVote: number | null;
   isMine: boolean;
   canEdit?: boolean;
+  canDelete?: boolean;
 }
 
 export interface PhotoRankingEntry {
@@ -352,6 +353,7 @@ export interface CorreioMessagePublic {
   createdAt: string;
   updatedAt: string;
   canEdit: boolean;
+  canDelete?: boolean;
   totalScore: number | null;
   voteCount: number | null;
   myVote: number | null;

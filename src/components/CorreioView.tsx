@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
 import {
   ArrowLeft,
+  ArrowUpDown,
   Check,
   Edit3,
   Heart,
@@ -10,10 +11,12 @@ import {
   Send,
   ShieldCheck,
   Star,
+  Trash2,
   Trophy,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import {
+  deleteCorreioMessageApi,
   editCorreioMessageApi,
   submitCorreioMessageApi,
   voteOnCorreioApi,
@@ -41,9 +44,15 @@ export const CorreioView: React.FC<CorreioViewProps> = ({
   onOpenQr,
 }) => {
   const [subTab, setSubTab] = useState<'gallery' | 'ranking'>('gallery');
+  const [messageFilter, setMessageFilter] = useState<'all' | 'mine' | 'unvoted'>('all');
+  const [rankingSort, setRankingSort] = useState<
+    'score_desc' | 'score_asc' | 'avg_desc' | 'votes_desc' | 'name_asc'
+  >('score_desc');
   const [composerOpen, setComposerOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [votingMessageId, setVotingMessageId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -54,6 +63,54 @@ export const CorreioView: React.FC<CorreioViewProps> = ({
   const canSubmit = settings.status === 'open' && settings.submissionsOpen && !myMessage;
   const canEdit = settings.status === 'open' && Boolean(myMessage?.canEdit);
   const canVote = settings.status === 'open' && settings.votingOpen;
+
+  const unvotedMessagesCount = useMemo(
+    () => correioState.messages.filter((m) => !m.isMine && m.myVote === null).length,
+    [correioState.messages],
+  );
+  const filteredMessages = useMemo(() => {
+    if (messageFilter === 'mine') {
+      return correioState.messages.filter((m) => m.isMine);
+    }
+    if (messageFilter === 'unvoted') {
+      return correioState.messages.filter((m) => !m.isMine && m.myVote === null);
+    }
+    return correioState.messages;
+  }, [correioState.messages, messageFilter]);
+
+  const authorsVisibleInRanking = useMemo(
+    () => Boolean(correioState.ranking?.some((r) => r.authorName !== null)),
+    [correioState.ranking],
+  );
+
+  const sortedRanking = useMemo(() => {
+    if (!correioState.ranking) return null;
+    const copy = correioState.ranking.slice();
+    const avgOf = (r: (typeof copy)[number]) =>
+      r.voteCount > 0 ? r.totalScore / r.voteCount : 0;
+
+    copy.sort((a, b) => {
+      switch (rankingSort) {
+        case 'score_asc':
+          if (a.totalScore !== b.totalScore) return a.totalScore - b.totalScore;
+          return a.rank - b.rank;
+        case 'avg_desc': {
+          const diff = avgOf(b) - avgOf(a);
+          if (Math.abs(diff) > 0.0001) return diff;
+          return a.rank - b.rank;
+        }
+        case 'votes_desc':
+          if (b.voteCount !== a.voteCount) return b.voteCount - a.voteCount;
+          return a.rank - b.rank;
+        case 'name_asc':
+          return (a.authorName ?? a.content).localeCompare(b.authorName ?? b.content, 'pt-BR');
+        case 'score_desc':
+        default:
+          return a.rank - b.rank;
+      }
+    });
+    return copy;
+  }, [correioState.ranking, rankingSort]);
 
   useEffect(() => {
     if (winnerDeclaration && celebratedRef.current !== winnerDeclaration.declaredAt) {
@@ -114,6 +171,23 @@ export const CorreioView: React.FC<CorreioViewProps> = ({
       setError(err instanceof Error ? err.message : 'Erro ao registrar avaliação.');
     } finally {
       setVotingMessageId(null);
+    }
+  }
+
+  async function handleDeleteMessage(messageId: string) {
+    if (deletingId) return;
+    setDeletingId(messageId);
+    setError(null);
+    try {
+      const res = await deleteCorreioMessageApi(participant.id, messageId);
+      onCorreioStateUpdate(res.state);
+      setConfirmDeleteId(null);
+      setComposerOpen(false);
+      setFeedback('Sua mensagem foi excluída. Você pode escrever uma nova se o envio estiver aberto.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível excluir sua mensagem.');
+    } finally {
+      setDeletingId(null);
     }
   }
 
@@ -321,49 +395,115 @@ export const CorreioView: React.FC<CorreioViewProps> = ({
           </div>
         )}
 
-        {/* Sub-navigation Tabs */}
-        {correioState.ranking !== null && (
-          <div className="inline-flex gap-2 p-1.5 bg-[#F6E7D3] border-2 border-[#4A0D12] rounded-2xl">
-            <button
-              type="button"
-              onClick={() => setSubTab('gallery')}
-              className={`min-h-[44px] px-4 py-2 rounded-xl font-display font-bold text-sm cursor-pointer whitespace-nowrap ${
-                subTab === 'gallery'
-                  ? 'bg-[#D62828] text-white'
-                  : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
-              }`}
+        {/* Sub-navigation Tabs & Message Filters */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          {correioState.ranking !== null && (
+            <div className="inline-flex gap-2 p-1.5 bg-[#F6E7D3] border-2 border-[#4A0D12] rounded-2xl self-start">
+              <button
+                type="button"
+                onClick={() => setSubTab('gallery')}
+                className={`min-h-[44px] px-4 py-2 rounded-xl font-display font-bold text-sm cursor-pointer whitespace-nowrap ${
+                  subTab === 'gallery'
+                    ? 'bg-[#D62828] text-white'
+                    : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
+                }`}
+              >
+                Mural de mensagens ({correioState.messages.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubTab('ranking')}
+                className={`min-h-[44px] px-4 py-2 rounded-xl font-display font-bold text-sm cursor-pointer whitespace-nowrap ${
+                  subTab === 'ranking'
+                    ? 'bg-[#D62828] text-white'
+                    : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
+                }`}
+              >
+                Ranking ({correioState.ranking.length})
+              </button>
+            </div>
+          )}
+
+          {subTab === 'gallery' && (
+            <div
+              role="group"
+              aria-label="Filtrar mensagens do mural"
+              className="inline-flex flex-wrap gap-1.5 p-1.5 bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl self-start"
             >
-              Mural de mensagens ({correioState.messages.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab('ranking')}
-              className={`min-h-[44px] px-4 py-2 rounded-xl font-display font-bold text-sm cursor-pointer whitespace-nowrap ${
-                subTab === 'ranking'
-                  ? 'bg-[#D62828] text-white'
-                  : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
-              }`}
-            >
-              Ranking ({correioState.ranking.length})
-            </button>
-          </div>
-        )}
+              <button
+                type="button"
+                onClick={() => setMessageFilter('all')}
+                className={`min-h-[40px] px-3.5 py-1.5 rounded-xl font-bold text-xs sm:text-sm cursor-pointer whitespace-nowrap ${
+                  messageFilter === 'all'
+                    ? 'bg-[#4A0D12] text-white'
+                    : 'text-[#2B1215] hover:bg-[#F6E7D3]'
+                }`}
+              >
+                Todas ({correioState.messages.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setMessageFilter('mine')}
+                className={`min-h-[40px] px-3.5 py-1.5 rounded-xl font-bold text-xs sm:text-sm cursor-pointer whitespace-nowrap ${
+                  messageFilter === 'mine'
+                    ? 'bg-[#D62828] text-white'
+                    : 'text-[#2B1215] hover:bg-[#FFE3EA]'
+                }`}
+              >
+                Minha mensagem ({correioState.myMessage ? 1 : 0})
+              </button>
+              <button
+                type="button"
+                onClick={() => setMessageFilter('unvoted')}
+                className={`min-h-[40px] px-3.5 py-1.5 rounded-xl font-bold text-xs sm:text-sm cursor-pointer whitespace-nowrap ${
+                  messageFilter === 'unvoted'
+                    ? 'bg-[#4A0D12] text-white'
+                    : 'text-[#2B1215] hover:bg-[#F6E7D3]'
+                }`}
+              >
+                Falta avaliar ({unvotedMessagesCount})
+              </button>
+            </div>
+          )}
+        </div>
 
         {/* MESSAGES GALLERY */}
         {subTab === 'gallery' && (
           <>
-            {correioState.messages.length === 0 ? (
-              <div className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-3xl p-8 text-center space-y-2">
+            {filteredMessages.length === 0 ? (
+              <div className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-3xl p-8 text-center space-y-3">
                 <p className="font-display text-xl font-extrabold text-[#2B1215]">
-                  O correio ainda está vazio!
+                  {messageFilter === 'mine'
+                    ? 'Você ainda não enviou sua mensagem!'
+                    : messageFilter === 'unvoted'
+                      ? 'Você já avaliou todas as mensagens disponíveis!'
+                      : 'O correio ainda está vazio!'}
                 </p>
                 <p className="text-sm text-[#6E474B]">
-                  Clique em “ESCREVER MINHA MENSAGEM” para inaugurar o mural da Alyne.
+                  {messageFilter === 'mine'
+                    ? 'Clique em “ESCREVER MINHA MENSAGEM” para participar do Correio Elegante.'
+                    : messageFilter === 'unvoted'
+                      ? 'Troque para “Todas” ou “Minha mensagem” para rever o mural.'
+                      : 'Clique em “ESCREVER MINHA MENSAGEM” para inaugurar o mural da Alyne.'}
                 </p>
+                {messageFilter === 'mine' && canSubmit && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraft('');
+                      setError(null);
+                      setComposerOpen(true);
+                    }}
+                    className="retro-btn min-h-[46px] px-5 py-2.5 rounded-xl bg-[#D62828] text-white font-display font-extrabold text-sm border-2 border-[#4A0D12] retro-shadow-sm inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <Mail className="w-4 h-4" />
+                    <span>ESCREVER MINHA MENSAGEM</span>
+                  </button>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {correioState.messages.map((msg) => (
+                {filteredMessages.map((msg) => (
                   <article
                     key={msg.id}
                     className={`bg-[#FFFDF9] border-2 rounded-3xl p-5 retro-shadow-sm flex flex-col justify-between gap-4 ${
@@ -392,8 +532,49 @@ export const CorreioView: React.FC<CorreioViewProps> = ({
                     </div>
 
                     {msg.isMine ? (
-                      <div className="px-3 py-2 rounded-xl bg-[#FDF5EA] border border-[#E4A59F] text-xs font-semibold text-[#6E474B]">
-                        Você não pode avaliar a própria mensagem.
+                      <div className="space-y-2">
+                        <div className="px-3 py-2 rounded-xl bg-[#FDF5EA] border border-[#E4A59F] text-xs font-semibold text-[#6E474B]">
+                          {msg.canDelete
+                            ? 'Sua mensagem ainda não recebeu avaliações. Você pode excluí-la antes do primeiro voto.'
+                            : settings.status === 'open' && settings.submissionsOpen
+                              ? 'Você não pode avaliar a própria mensagem. Como ela já recebeu avaliação, não pode mais ser excluída.'
+                              : 'Você não pode avaliar a própria mensagem.'}
+                        </div>
+                        {msg.canDelete && confirmDeleteId !== msg.id && (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(msg.id)}
+                            className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[#FFFDF9] hover:bg-[#FFE3EA] border-2 border-[#4A0D12] text-xs font-bold text-[#D62828] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Excluir mensagem</span>
+                          </button>
+                        )}
+                        {msg.canDelete && confirmDeleteId === msg.id && (
+                          <div className="p-3 rounded-xl bg-[#FFE3EA] border-2 border-[#D62828] space-y-2">
+                            <p className="text-xs font-bold text-[#2B1215]">
+                              Tem certeza que deseja excluir sua mensagem?
+                            </p>
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                disabled={deletingId === msg.id}
+                                onClick={() => handleDeleteMessage(msg.id)}
+                                className="flex-1 min-h-[38px] px-3 py-1.5 rounded-lg bg-[#D62828] hover:bg-[#B91C1C] disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
+                              >
+                                {deletingId === msg.id ? 'Excluindo...' : 'Sim, excluir'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deletingId === msg.id}
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#FFFDF9] border border-[#4A0D12] text-xs font-bold text-[#2B1215] cursor-pointer"
+                              >
+                                Cancelar
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div className="space-y-2 pt-3 border-t border-[#E4A59F]/60">
@@ -443,26 +624,57 @@ export const CorreioView: React.FC<CorreioViewProps> = ({
         )}
 
         {/* RANKING VIEW */}
-        {subTab === 'ranking' && correioState.ranking && (
+        {subTab === 'ranking' && sortedRanking && (
           <section className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-3xl p-5 sm:p-6 retro-shadow-sm space-y-4">
-            <h2 className="font-display text-xl font-extrabold text-[#2B1215] flex items-center gap-2">
-              <Trophy className="w-5 h-5 text-[#D62828]" />
-              <span>Ranking do Correio Elegante do Caos</span>
-            </h2>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <h2 className="font-display text-xl font-extrabold text-[#2B1215] flex items-center gap-2">
+                <Trophy className="w-5 h-5 text-[#D62828]" />
+                <span>Ranking do Correio Elegante do Caos</span>
+              </h2>
 
-            {correioState.ranking.length === 0 ? (
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-[#6E474B]">
+                <ArrowUpDown className="w-4 h-4 text-[#D62828] shrink-0" />
+                <span className="whitespace-nowrap">Ordenar por:</span>
+                <select
+                  aria-label="Ordenar ranking do Correio Elegante"
+                  value={rankingSort}
+                  onChange={(e) => setRankingSort(e.target.value as typeof rankingSort)}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#FDF5EA] border-2 border-[#4A0D12] text-xs sm:text-sm font-bold text-[#2B1215] cursor-pointer"
+                >
+                  <option value="score_desc">Maior pontuação (oficial)</option>
+                  <option value="score_asc">Menor pontuação</option>
+                  <option value="avg_desc">Maior média por voto</option>
+                  <option value="votes_desc">Mais avaliações recebidas</option>
+                  {authorsVisibleInRanking && <option value="name_asc">Autor (A–Z)</option>}
+                </select>
+              </label>
+            </div>
+
+            {sortedRanking.length === 0 ? (
               <p className="text-sm text-[#6E474B]">Nenhuma mensagem enviada ainda.</p>
             ) : (
               <div className="divide-y divide-[#E4A59F]/60">
-                {correioState.ranking.map((entry) => (
-                  <div key={entry.messageId} className="py-3.5 flex items-start justify-between gap-4">
+                {sortedRanking.map((entry) => {
+                  const avg = entry.voteCount > 0 ? (entry.totalScore / entry.voteCount).toFixed(1) : '0.0';
+                  const isMe = entry.participantId === participant.id;
+                  return (
+                  <div
+                    key={entry.messageId}
+                    className={`py-3.5 px-2 -mx-2 rounded-2xl flex items-start justify-between gap-4 ${
+                      isMe ? 'bg-[#FFE3EA]/55' : ''
+                    }`}
+                  >
                     <div className="flex items-start gap-3 min-w-0">
                       <span className="w-8 font-mono text-base font-extrabold text-[#D62828] tabular-nums shrink-0">
                         {entry.rank}º
                       </span>
                       <div className="min-w-0">
                         <p className="font-display font-extrabold text-sm text-[#2B1215]">
-                          {entry.authorName ?? 'Autor oculto durante a votação'}
+                          {entry.authorName
+                            ? `${entry.authorName}${isMe ? ' (Você)' : ''}`
+                            : isMe
+                              ? 'Sua mensagem (autor oculto)'
+                              : 'Autor oculto durante a votação'}
                         </p>
                         <p className="mt-1 text-sm text-[#6E474B] break-words">“{entry.content}”</p>
                       </div>
@@ -472,11 +684,12 @@ export const CorreioView: React.FC<CorreioViewProps> = ({
                         {entry.totalScore} pts
                       </p>
                       <p className="text-xs font-semibold text-[#6E474B]">
-                        {entry.voteCount} avaliações
+                        {entry.voteCount} avaliações · média {avg}
                       </p>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>

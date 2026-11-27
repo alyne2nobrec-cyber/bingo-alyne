@@ -1233,6 +1233,7 @@ export function getPublicPhotosState(participantId: string | null): PublicPhotos
         settings.status === 'open' &&
         settings.uploadsOpen &&
         values.length === 0;
+      const canDelete = canEdit;
 
       return {
         id: entry.id,
@@ -1247,6 +1248,7 @@ export function getPublicPhotosState(participantId: string | null): PublicPhotos
         myVote,
         isMine,
         canEdit,
+        canDelete,
       };
     });
 
@@ -1408,6 +1410,7 @@ export async function uploadPhotoEntry(input: {
     myVote: null,
     isMine: true,
     canEdit: true,
+    canDelete: true,
   };
 }
 
@@ -1560,7 +1563,53 @@ export async function editPhotoEntry(input: {
     myVote: null,
     isMine: true,
     canEdit: true,
+    canDelete: true,
   };
+}
+
+export async function deletePhotoEntryByOwner(
+  participantId: string,
+  photoId: string,
+): Promise<void> {
+  const p = store.participants[participantId];
+  if (!p) {
+    throw new Error('Identifique-se antes de excluir uma foto.');
+  }
+  const { settings } = store.photos;
+  if (settings.status !== 'open' || !settings.uploadsOpen) {
+    throw new Error('A exclusão de fotos está bloqueada pela organização no momento.');
+  }
+
+  const idx = store.photos.entries.findIndex((e) => e.id === photoId);
+  if (idx === -1) {
+    throw new Error('Foto não encontrada.');
+  }
+  const entry = store.photos.entries[idx];
+  if (entry.participantId !== participantId) {
+    throw new Error('Você só pode excluir suas próprias fotos.');
+  }
+
+  const existingVotes = Object.keys(store.photos.votes[photoId] ?? {}).length;
+  if (existingVotes > 0) {
+    throw new Error('Esta foto já recebeu avaliações e não pode mais ser excluída.');
+  }
+
+  const [removed] = store.photos.entries.splice(idx, 1);
+  delete store.photos.votes[photoId];
+  schedulePersist();
+
+  if (removed.cloudinaryPublicId && !removed.cloudinaryPublicId.startsWith('local:')) {
+    await deleteImageFromCloudinary(removed.cloudinaryPublicId).catch(() => {});
+  }
+
+  if (removed.filename) {
+    const filePath = path.resolve(UPLOADS_DIR, removed.filename);
+    if (filePath.startsWith(UPLOADS_DIR + path.sep)) {
+      fs.promises.unlink(filePath).catch(() => {});
+    }
+  }
+
+  await deletePhotoIndexInFirestore(photoId);
 }
 
 export async function voteOnPhoto(
@@ -1753,6 +1802,11 @@ export function getPublicCorreioState(participantId: string | null): PublicCorre
       const isMine = participantId === msg.participantId;
       const canEdit =
         isMine && store.correio.editAuthorizedParticipantIds.includes(msg.participantId);
+      const canDelete =
+        isMine &&
+        settings.status === 'open' &&
+        settings.submissionsOpen &&
+        values.length === 0;
       const myVote = participantId && voteMap[participantId] ? voteMap[participantId] : null;
 
       return {
@@ -1763,6 +1817,7 @@ export function getPublicCorreioState(participantId: string | null): PublicCorre
         createdAt: msg.createdAt,
         updatedAt: msg.updatedAt,
         canEdit,
+        canDelete,
         totalScore: exposeScores ? totalScore : null,
         voteCount: exposeScores ? values.length : null,
         myVote,
@@ -1863,6 +1918,7 @@ export function submitCorreioMessage(participantId: string, rawContent: string):
     createdAt: msg.createdAt,
     updatedAt: msg.updatedAt,
     canEdit: false,
+    canDelete: true,
     totalScore: 0,
     voteCount: 0,
     myVote: null,
@@ -1904,11 +1960,50 @@ export function editCorreioMessage(participantId: string, rawContent: string): C
     createdAt: msg.createdAt,
     updatedAt: msg.updatedAt,
     canEdit: false,
+    canDelete:
+      store.correio.settings.status === 'open' &&
+      store.correio.settings.submissionsOpen &&
+      votes.length === 0,
     totalScore: votes.reduce((s, v) => s + v, 0),
     voteCount: votes.length,
     myVote: null,
     isMine: true,
   };
+}
+
+export function deleteCorreioMessageByOwner(participantId: string, messageId?: string): void {
+  const p = store.participants[participantId];
+  if (!p) {
+    throw new Error('Identifique-se antes de excluir sua mensagem.');
+  }
+  const { settings } = store.correio;
+  if (settings.status !== 'open' || !settings.submissionsOpen) {
+    throw new Error('A exclusão de mensagens está bloqueada pela organização no momento.');
+  }
+
+  const idx = messageId
+    ? store.correio.messages.findIndex((m) => m.id === messageId)
+    : store.correio.messages.findIndex((m) => m.participantId === participantId);
+
+  if (idx === -1) {
+    throw new Error('Mensagem não encontrada.');
+  }
+  const msg = store.correio.messages[idx];
+  if (msg.participantId !== participantId) {
+    throw new Error('Você só pode excluir sua própria mensagem.');
+  }
+
+  const existingVotes = Object.keys(store.correio.votes[msg.id] ?? {}).length;
+  if (existingVotes > 0) {
+    throw new Error('Esta mensagem já recebeu avaliações e não pode mais ser excluída.');
+  }
+
+  store.correio.messages.splice(idx, 1);
+  delete store.correio.votes[msg.id];
+  store.correio.editAuthorizedParticipantIds = store.correio.editAuthorizedParticipantIds.filter(
+    (id) => id !== participantId,
+  );
+  schedulePersist();
 }
 
 export function voteOnCorreioMessage(

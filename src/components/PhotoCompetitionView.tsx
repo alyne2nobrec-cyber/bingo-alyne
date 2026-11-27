@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
 import {
   ArrowLeft,
+  ArrowUpDown,
   Camera,
   Check,
   Edit3,
@@ -9,12 +10,13 @@ import {
   QrCode,
   ShieldCheck,
   Star,
+  Trash2,
   Trophy,
   Upload,
   X,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { editPhotoApi, uploadPhotoApi, voteOnPhotoApi } from '../services/gamesApi';
+import { deletePhotoApi, editPhotoApi, uploadPhotoApi, voteOnPhotoApi } from '../services/gamesApi';
 import type { Participant } from '../shared/bingo';
 import type { PhotoEntryPublic, PublicPhotosState } from '../shared/games';
 import { playBingoFanfare, playTapSound } from '../utils/sound';
@@ -79,11 +81,17 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
   onOpenQr,
 }) => {
   const [subTab, setSubTab] = useState<'gallery' | 'ranking'>('gallery');
+  const [galleryFilter, setGalleryFilter] = useState<'all' | 'mine' | 'unvoted'>('all');
+  const [rankingSort, setRankingSort] = useState<
+    'score_desc' | 'score_asc' | 'avg_desc' | 'votes_desc' | 'best_photo_desc' | 'name_asc'
+  >('score_desc');
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [editingPhoto, setEditingPhoto] = useState<PhotoEntryPublic | null>(null);
   const [previewDataUrl, setPreviewDataUrl] = useState<string>('');
   const [caption, setCaption] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [confirmDeletePhotoId, setConfirmDeletePhotoId] = useState<string | null>(null);
+  const [deletingPhotoId, setDeletingPhotoId] = useState<string | null>(null);
   const [votingPhotoId, setVotingPhotoId] = useState<string | null>(null);
   const [lightboxPhoto, setLightboxPhoto] = useState<PhotoEntryPublic | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -97,6 +105,56 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
   const limitReached = photosState.myPhotoCount >= settings.maxPhotosPerParticipant;
   const canUpload = settings.status === 'open' && settings.uploadsOpen && !limitReached;
   const canVote = settings.status === 'open' && settings.votingOpen;
+
+  const myPhotosCount = useMemo(
+    () => photosState.photos.filter((p) => p.isMine).length,
+    [photosState.photos],
+  );
+  const unvotedPhotosCount = useMemo(
+    () => photosState.photos.filter((p) => !p.isMine && p.myVote === null).length,
+    [photosState.photos],
+  );
+  const filteredPhotos = useMemo(() => {
+    if (galleryFilter === 'mine') {
+      return photosState.photos.filter((p) => p.isMine);
+    }
+    if (galleryFilter === 'unvoted') {
+      return photosState.photos.filter((p) => !p.isMine && p.myVote === null);
+    }
+    return photosState.photos;
+  }, [photosState.photos, galleryFilter]);
+
+  const sortedRanking = useMemo(() => {
+    if (!photosState.ranking) return null;
+    const copy = photosState.ranking.slice();
+    const avgOf = (r: (typeof copy)[number]) =>
+      r.totalVotes > 0 ? r.totalScore / r.totalVotes : 0;
+
+    copy.sort((a, b) => {
+      switch (rankingSort) {
+        case 'score_asc':
+          if (a.totalScore !== b.totalScore) return a.totalScore - b.totalScore;
+          return a.rank - b.rank;
+        case 'avg_desc': {
+          const diff = avgOf(b) - avgOf(a);
+          if (Math.abs(diff) > 0.0001) return diff;
+          return a.rank - b.rank;
+        }
+        case 'votes_desc':
+          if (b.totalVotes !== a.totalVotes) return b.totalVotes - a.totalVotes;
+          return a.rank - b.rank;
+        case 'best_photo_desc':
+          if (b.bestPhotoScore !== a.bestPhotoScore) return b.bestPhotoScore - a.bestPhotoScore;
+          return a.rank - b.rank;
+        case 'name_asc':
+          return a.participantName.localeCompare(b.participantName, 'pt-BR');
+        case 'score_desc':
+        default:
+          return a.rank - b.rank;
+      }
+    });
+    return copy;
+  }, [photosState.ranking, rankingSort]);
 
   useEffect(() => {
     if (winnerDeclaration && celebratedRef.current !== winnerDeclaration.declaredAt) {
@@ -118,7 +176,7 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
   useEffect(() => {
     if (lightboxPhoto) {
       const updated = photosState.photos.find((p) => p.id === lightboxPhoto.id);
-      if (updated) setLightboxPhoto(updated);
+      setLightboxPhoto(updated ?? null);
     }
   }, [photosState.photos]);
 
@@ -203,6 +261,25 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
       setError(err instanceof Error ? err.message : 'Não foi possível registrar seu voto.');
     } finally {
       setVotingPhotoId(null);
+    }
+  }
+
+  async function handleDeletePhoto(photoId: string) {
+    if (deletingPhotoId) return;
+    setDeletingPhotoId(photoId);
+    setError(null);
+    try {
+      const res = await deletePhotoApi(participant.id, photoId);
+      onPhotosStateUpdate(res.state);
+      setConfirmDeletePhotoId(null);
+      if (lightboxPhoto?.id === photoId) {
+        setLightboxPhoto(null);
+      }
+      setFeedback('Foto excluída com sucesso.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível excluir a foto.');
+    } finally {
+      setDeletingPhotoId(null);
     }
   }
 
@@ -360,52 +437,118 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
           </div>
         )}
 
-        {/* Sub-navigation Tabs */}
-        {photosState.ranking !== null && (
-          <div className="inline-flex gap-2 p-1.5 bg-[#F6E7D3] border-2 border-[#4A0D12] rounded-2xl">
-            <button
-              type="button"
-              onClick={() => setSubTab('gallery')}
-              className={`min-h-[44px] px-4 py-2 rounded-xl font-display font-bold text-sm cursor-pointer whitespace-nowrap ${
-                subTab === 'gallery'
-                  ? 'bg-[#D62828] text-white'
-                  : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
-              }`}
+        {/* Sub-navigation Tabs & Gallery Filters */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          {photosState.ranking !== null && (
+            <div className="inline-flex gap-2 p-1.5 bg-[#F6E7D3] border-2 border-[#4A0D12] rounded-2xl self-start">
+              <button
+                type="button"
+                onClick={() => setSubTab('gallery')}
+                className={`min-h-[44px] px-4 py-2 rounded-xl font-display font-bold text-sm cursor-pointer whitespace-nowrap ${
+                  subTab === 'gallery'
+                    ? 'bg-[#D62828] text-white'
+                    : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
+                }`}
+              >
+                Galeria ({photosState.photos.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubTab('ranking')}
+                className={`min-h-[44px] px-4 py-2 rounded-xl font-display font-bold text-sm cursor-pointer whitespace-nowrap ${
+                  subTab === 'ranking'
+                    ? 'bg-[#D62828] text-white'
+                    : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
+                }`}
+              >
+                Ranking ({photosState.ranking.length})
+              </button>
+            </div>
+          )}
+
+          {subTab === 'gallery' && (
+            <div
+              role="group"
+              aria-label="Filtrar fotos da galeria"
+              className="inline-flex flex-wrap gap-1.5 p-1.5 bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl self-start"
             >
-              Galeria ({photosState.photos.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab('ranking')}
-              className={`min-h-[44px] px-4 py-2 rounded-xl font-display font-bold text-sm cursor-pointer whitespace-nowrap ${
-                subTab === 'ranking'
-                  ? 'bg-[#D62828] text-white'
-                  : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
-              }`}
-            >
-              Ranking ({photosState.ranking.length})
-            </button>
-          </div>
-        )}
+              <button
+                type="button"
+                onClick={() => setGalleryFilter('all')}
+                className={`min-h-[40px] px-3.5 py-1.5 rounded-xl font-bold text-xs sm:text-sm cursor-pointer whitespace-nowrap ${
+                  galleryFilter === 'all'
+                    ? 'bg-[#4A0D12] text-white'
+                    : 'text-[#2B1215] hover:bg-[#F6E7D3]'
+                }`}
+              >
+                Todas ({photosState.photos.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setGalleryFilter('mine')}
+                className={`min-h-[40px] px-3.5 py-1.5 rounded-xl font-bold text-xs sm:text-sm cursor-pointer whitespace-nowrap ${
+                  galleryFilter === 'mine'
+                    ? 'bg-[#D62828] text-white'
+                    : 'text-[#2B1215] hover:bg-[#FFE3EA]'
+                }`}
+              >
+                Minhas fotos ({myPhotosCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setGalleryFilter('unvoted')}
+                className={`min-h-[40px] px-3.5 py-1.5 rounded-xl font-bold text-xs sm:text-sm cursor-pointer whitespace-nowrap ${
+                  galleryFilter === 'unvoted'
+                    ? 'bg-[#4A0D12] text-white'
+                    : 'text-[#2B1215] hover:bg-[#F6E7D3]'
+                }`}
+              >
+                Falta avaliar ({unvotedPhotosCount})
+              </button>
+            </div>
+          )}
+        </div>
 
         {/* GALLERY VIEW */}
         {subTab === 'gallery' && (
           <>
-            {photosState.photos.length === 0 ? (
-              <div className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-3xl p-8 text-center space-y-2">
+            {filteredPhotos.length === 0 ? (
+              <div className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-3xl p-8 text-center space-y-3">
                 <p className="font-display text-xl font-extrabold text-[#2B1215]">
-                  Nenhuma foto enviada ainda!
+                  {galleryFilter === 'mine'
+                    ? 'Você ainda não enviou fotos!'
+                    : galleryFilter === 'unvoted'
+                      ? 'Você já avaliou todas as fotos disponíveis!'
+                      : 'Nenhuma foto enviada ainda!'}
                 </p>
                 <p className="text-sm text-[#6E474B]">
-                  Seja o primeiro fotógrafo oficial da festa clicando em “ENVIAR MINHA FOTO”.
+                  {galleryFilter === 'mine'
+                    ? 'Clique em “ENVIAR MINHA FOTO” para participar da competição.'
+                    : galleryFilter === 'unvoted'
+                      ? 'Troque para “Todas” ou “Minhas fotos” para rever a galeria.'
+                      : 'Seja o primeiro fotógrafo oficial da festa clicando em “ENVIAR MINHA FOTO”.'}
                 </p>
+                {galleryFilter === 'mine' && canUpload && (
+                  <button
+                    type="button"
+                    onClick={openUploadModal}
+                    className="retro-btn min-h-[46px] px-5 py-2.5 rounded-xl bg-[#D62828] text-white font-display font-extrabold text-sm border-2 border-[#4A0D12] retro-shadow-sm inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>ENVIAR MINHA FOTO</span>
+                  </button>
+                )}
               </div>
             ) : (
               <div className="columns-1 sm:columns-2 lg:columns-3 gap-4 space-y-4">
-                {photosState.photos.map((photo) => (
+                {filteredPhotos.map((photo) => {
+                  const canManagePhoto = Boolean(photo.canEdit || photo.canDelete);
+                  return (
                   <article
                     key={photo.id}
-                    className="break-inside-avoid bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-3xl overflow-hidden retro-shadow-sm flex flex-col"
+                    className={`break-inside-avoid bg-[#FFFDF9] border-2 rounded-3xl overflow-hidden retro-shadow-sm flex flex-col ${
+                      photo.isMine ? 'border-[#D62828]' : 'border-[#4A0D12]'
+                    }`}
                   >
                     <button
                       type="button"
@@ -454,21 +597,60 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
                       {photo.isMine ? (
                         <div className="space-y-2">
                           <div className="px-3 py-2 rounded-xl bg-[#FDF5EA] border border-[#E4A59F] text-xs font-semibold text-[#6E474B]">
-                            {photo.canEdit
-                              ? 'Sua foto ainda não recebeu avaliações. Você pode editar a imagem ou a legenda.'
+                            {canManagePhoto
+                              ? 'Sua foto ainda não recebeu avaliações. Você pode editar ou excluir antes do primeiro voto.'
                               : settings.status === 'open' && settings.uploadsOpen
-                                ? 'Você não pode avaliar sua própria foto. Como ela já recebeu avaliação, não pode mais ser editada.'
+                                ? 'Você não pode avaliar sua própria foto. Como ela já recebeu avaliação, não pode mais ser editada ou excluída.'
                                 : 'Você não pode avaliar sua própria foto.'}
                           </div>
-                          {photo.canEdit && (
-                            <button
-                              type="button"
-                              onClick={() => openEditModal(photo)}
-                              className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[#FFFDF9] hover:bg-[#FFE3EA] border-2 border-[#4A0D12] text-xs font-bold text-[#2B1215] inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                            >
-                              <Edit3 className="w-3.5 h-3.5 text-[#D62828]" />
-                              <span>Editar foto ou legenda</span>
-                            </button>
+                          {canManagePhoto && confirmDeletePhotoId !== photo.id && (
+                            <div className="grid grid-cols-2 gap-2">
+                              {photo.canEdit && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModal(photo)}
+                                  className="min-h-[42px] px-3 py-2 rounded-xl bg-[#FFFDF9] hover:bg-[#FFE3EA] border-2 border-[#4A0D12] text-xs font-bold text-[#2B1215] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5 text-[#D62828]" />
+                                  <span>Editar</span>
+                                </button>
+                              )}
+                              {(photo.canDelete ?? photo.canEdit) && (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeletePhotoId(photo.id)}
+                                  className="min-h-[42px] px-3 py-2 rounded-xl bg-[#FFFDF9] hover:bg-[#FFE3EA] border-2 border-[#4A0D12] text-xs font-bold text-[#D62828] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>Excluir</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+                          {canManagePhoto && confirmDeletePhotoId === photo.id && (
+                            <div className="p-3 rounded-xl bg-[#FFE3EA] border-2 border-[#D62828] space-y-2">
+                              <p className="text-xs font-bold text-[#2B1215]">
+                                Tem certeza que deseja excluir esta foto?
+                              </p>
+                              <div className="flex gap-2">
+                                <button
+                                  type="button"
+                                  disabled={deletingPhotoId === photo.id}
+                                  onClick={() => handleDeletePhoto(photo.id)}
+                                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-lg bg-[#D62828] hover:bg-[#B91C1C] disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
+                                >
+                                  {deletingPhotoId === photo.id ? 'Excluindo...' : 'Sim, excluir'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingPhotoId === photo.id}
+                                  onClick={() => setConfirmDeletePhotoId(null)}
+                                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#FFFDF9] border border-[#4A0D12] text-xs font-bold text-[#2B1215] cursor-pointer"
+                                >
+                                  Cancelar
+                                </button>
+                              </div>
+                            </div>
                           )}
                         </div>
                       ) : (
@@ -516,26 +698,55 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
                       )}
                     </div>
                   </article>
-                ))}
+                  );
+                })}
               </div>
             )}
           </>
         )}
 
         {/* RANKING VIEW */}
-        {subTab === 'ranking' && photosState.ranking && (
+        {subTab === 'ranking' && sortedRanking && (
           <section className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-3xl p-5 sm:p-6 retro-shadow-sm space-y-4">
-            <h2 className="font-display text-xl font-extrabold text-[#2B1215] flex items-center gap-2">
-              <Trophy className="w-5 h-5 text-[#D62828]" />
-              <span>Ranking do Click &amp; Awards</span>
-            </h2>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <h2 className="font-display text-xl font-extrabold text-[#2B1215] flex items-center gap-2">
+                <Trophy className="w-5 h-5 text-[#D62828]" />
+                <span>Ranking do Click &amp; Awards</span>
+              </h2>
 
-            {photosState.ranking.length === 0 ? (
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-[#6E474B]">
+                <ArrowUpDown className="w-4 h-4 text-[#D62828] shrink-0" />
+                <span className="whitespace-nowrap">Ordenar por:</span>
+                <select
+                  aria-label="Ordenar ranking de fotos"
+                  value={rankingSort}
+                  onChange={(e) => setRankingSort(e.target.value as typeof rankingSort)}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[#FDF5EA] border-2 border-[#4A0D12] text-xs sm:text-sm font-bold text-[#2B1215] cursor-pointer"
+                >
+                  <option value="score_desc">Maior pontuação (oficial)</option>
+                  <option value="score_asc">Menor pontuação</option>
+                  <option value="avg_desc">Maior média por voto</option>
+                  <option value="votes_desc">Mais avaliações recebidas</option>
+                  <option value="best_photo_desc">Melhor foto individual</option>
+                  <option value="name_asc">Nome (A–Z)</option>
+                </select>
+              </label>
+            </div>
+
+            {sortedRanking.length === 0 ? (
               <p className="text-sm text-[#6E474B]">Nenhum participante pontuou ainda.</p>
             ) : (
               <div className="divide-y divide-[#E4A59F]/60">
-                {photosState.ranking.map((entry) => (
-                  <div key={entry.participantId} className="py-3.5 space-y-2">
+                {sortedRanking.map((entry) => {
+                  const avg = entry.totalVotes > 0 ? (entry.totalScore / entry.totalVotes).toFixed(1) : '0.0';
+                  const isMe = entry.participantId === participant.id;
+                  return (
+                  <div
+                    key={entry.participantId}
+                    className={`py-3.5 px-2 -mx-2 rounded-2xl space-y-2 ${
+                      isMe ? 'bg-[#FFE3EA]/55' : ''
+                    }`}
+                  >
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex items-center gap-3 min-w-0">
                         <span className="w-8 font-mono text-base font-extrabold text-[#D62828] tabular-nums">
@@ -543,10 +754,10 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
                         </span>
                         <div className="min-w-0">
                           <p className="font-display font-extrabold text-base text-[#2B1215] truncate">
-                            {entry.participantName}
+                            {entry.participantName} {isMe ? '(Você)' : ''}
                           </p>
                           <p className="text-xs font-semibold text-[#6E474B] tabular-nums">
-                            {entry.photoCount} {entry.photoCount === 1 ? 'foto' : 'fotos'} · {entry.totalVotes} votos
+                            {entry.photoCount} {entry.photoCount === 1 ? 'foto' : 'fotos'} · {entry.totalVotes} votos · média {avg}
                           </p>
                         </div>
                       </div>
@@ -574,7 +785,8 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
                       ))}
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -744,15 +956,57 @@ export const PhotoCompetitionView: React.FC<PhotoCompetitionViewProps> = ({
               )}
             </div>
 
-            {lightboxPhoto.isMine && lightboxPhoto.canEdit && (
-              <button
-                type="button"
-                onClick={() => openEditModal(lightboxPhoto)}
-                className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-[#FFFDF9] hover:bg-[#FFE3EA] border-2 border-[#4A0D12] text-xs sm:text-sm font-bold text-[#2B1215] inline-flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Edit3 className="w-4 h-4 text-[#D62828]" />
-                <span>Editar foto ou legenda</span>
-              </button>
+            {lightboxPhoto.isMine && (lightboxPhoto.canEdit || lightboxPhoto.canDelete) && (
+              <div className="space-y-2">
+                {confirmDeletePhotoId !== lightboxPhoto.id ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {lightboxPhoto.canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(lightboxPhoto)}
+                        className="min-h-[44px] px-4 py-2 rounded-xl bg-[#FFFDF9] hover:bg-[#FFE3EA] border-2 border-[#4A0D12] text-xs sm:text-sm font-bold text-[#2B1215] inline-flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <Edit3 className="w-4 h-4 text-[#D62828]" />
+                        <span>Editar foto ou legenda</span>
+                      </button>
+                    )}
+                    {(lightboxPhoto.canDelete ?? lightboxPhoto.canEdit) && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeletePhotoId(lightboxPhoto.id)}
+                        className="min-h-[44px] px-4 py-2 rounded-xl bg-[#FFFDF9] hover:bg-[#FFE3EA] border-2 border-[#4A0D12] text-xs sm:text-sm font-bold text-[#D62828] inline-flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                        <span>Excluir foto</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="p-3 rounded-xl bg-[#FFE3EA] border-2 border-[#D62828] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <p className="text-xs sm:text-sm font-bold text-[#2B1215]">
+                      Tem certeza que deseja excluir esta foto?
+                    </p>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={deletingPhotoId === lightboxPhoto.id}
+                        onClick={() => handleDeletePhoto(lightboxPhoto.id)}
+                        className="min-h-[38px] px-4 py-1.5 rounded-lg bg-[#D62828] hover:bg-[#B91C1C] disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
+                      >
+                        {deletingPhotoId === lightboxPhoto.id ? 'Excluindo...' : 'Sim, excluir'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingPhotoId === lightboxPhoto.id}
+                        onClick={() => setConfirmDeletePhotoId(null)}
+                        className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#FFFDF9] border border-[#4A0D12] text-xs font-bold text-[#2B1215] cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
 
             {!lightboxPhoto.isMine &&
