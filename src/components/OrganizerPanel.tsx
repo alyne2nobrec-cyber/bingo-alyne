@@ -34,10 +34,19 @@ import {
   setGameStatusInFirestore,
   startNewRoundInFirestore,
   subscribeAdminParticipants,
-  syncDrawnPhrasesToFirestore,
   validateWinnerInFirestore,
 } from '../services/bingoFirestore';
 import { adminBingoActionLocalApi } from '../services/gamesApi';
+import {
+  FIRESTORE_ADMIN_SESSION_TOKEN,
+  claimAdminPinFirestore,
+  clearBingoDrawsFirestore,
+  drawBingoPhraseFirestore,
+  getAdminAuthStatusFirestore,
+  isFirestorePermissionError,
+  loginAdminPinFirestore,
+  undoBingoDrawFirestore,
+} from '../services/gamesFirestore';
 import {
   BINGO_PHRASES,
   FREE_CELL_TEXT,
@@ -77,6 +86,7 @@ interface OrganizerPanelProps {
   adminToken: string | null;
   onAdminTokenChange: (token: string | null) => void;
   onBackToGame: () => void;
+  onPermissionDenied?: () => void;
 }
 
 type AdminTab =
@@ -105,6 +115,7 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
   adminToken,
   onAdminTokenChange,
   onBackToGame,
+  onPermissionDenied,
 }) => {
   const [authStatus, setAuthStatus] = useState<{
     configured: boolean;
@@ -133,33 +144,66 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
   const partyUrl = typeof window !== 'undefined' ? window.location.origin : '';
 
   useEffect(() => {
-    fetch('/api/admin/auth-status')
-      .then(async (res) => {
+    let cancelled = false;
+    async function loadAuthStatus() {
+      try {
+        const res = await fetch('/api/admin/auth-status');
         const data = (await res.json().catch(() => null)) as {
           configured?: boolean;
           mode?: 'env' | 'claimed' | 'unconfigured';
           error?: string;
         } | null;
-        if (!res.ok || !data || typeof data.configured !== 'boolean') {
-          setAuthError(
-            data?.error ||
-              (res.status === 404
-                ? 'Servidor da API indisponível (404). Se estiver no link compartilhado, atualize/republique o app.'
-                : 'Não foi possível consultar o status do painel da organização.'),
-          );
+        if (res.ok && data && typeof data.configured === 'boolean') {
+          if (!data.configured && isFirebaseConfigured) {
+            const fsStatus = await getAdminAuthStatusFirestore().catch(() => null);
+            if (!cancelled && fsStatus) {
+              setAuthStatus(fsStatus);
+              return;
+            }
+          }
+          if (!cancelled) {
+            setAuthStatus({
+              configured: data.configured,
+              mode: data.mode || (data.configured ? 'claimed' : 'unconfigured'),
+            });
+          }
           return;
         }
-        setAuthStatus({
-          configured: data.configured,
-          mode: data.mode || (data.configured ? 'claimed' : 'unconfigured'),
-        });
-      })
-      .catch(() => {
+      } catch {
+        // Fall through to Firestore check
+      }
+
+      if (isFirebaseConfigured) {
+        try {
+          const fsStatus = await getAdminAuthStatusFirestore();
+          if (!cancelled) {
+            setAuthStatus(fsStatus);
+          }
+          return;
+        } catch (err) {
+          if (!cancelled) {
+            if (isFirestorePermissionError(err)) {
+              onPermissionDenied?.();
+              setAuthError('Publique as regras atualizadas do Firestore no Console do Firebase.');
+            } else {
+              setAuthError('Não foi possível consultar a configuração do painel no Firebase.');
+            }
+          }
+          return;
+        }
+      }
+
+      if (!cancelled) {
         setAuthError(
           'Não foi possível conectar ao servidor da API. Recarregue a página ou use o link compartilhado atualizado.',
         );
-      });
-  }, []);
+      }
+    }
+    loadAuthStatus();
+    return () => {
+      cancelled = true;
+    };
+  }, [onPermissionDenied]);
 
   useEffect(() => {
     if (!partyUrl) return;
@@ -202,27 +246,52 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
     setAuthLoading(true);
     setAuthError(null);
     try {
-      const res = await fetch('/api/admin/claim-pin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin: clean }),
-      });
-      const data = (await res.json().catch(() => ({}))) as { token?: string; error?: string };
-      if (!res.ok || !data.token) {
-        setAuthError(
-          data.error ||
-            (res.status === 404
-              ? 'Servidor da API indisponível (404). Se estiver no link compartilhado, atualize/republique o app.'
-              : `Erro ao configurar PIN (${res.status}).`),
-        );
+      let apiReachable = false;
+      try {
+        const res = await fetch('/api/admin/claim-pin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin: clean }),
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (res.status !== 404 && res.status < 500 && ct.includes('application/json')) {
+          apiReachable = true;
+          const data = (await res.json().catch(() => ({}))) as { token?: string; error?: string };
+          if (!res.ok || !data.token) {
+            setAuthError(data.error || `Erro ao configurar PIN (${res.status}).`);
+            return;
+          }
+          setAuthStatus({ configured: true, mode: 'claimed' });
+          onAdminTokenChange(data.token);
+          setPinInput('');
+          setPinConfirmInput('');
+          return;
+        }
+      } catch {
+        apiReachable = false;
+      }
+
+      if (!apiReachable && isFirebaseConfigured) {
+        const token = await claimAdminPinFirestore(clean);
+        setAuthStatus({ configured: true, mode: 'claimed' });
+        onAdminTokenChange(token);
+        setPinInput('');
+        setPinConfirmInput('');
         return;
       }
-      setAuthStatus({ configured: true, mode: 'claimed' });
-      onAdminTokenChange(data.token);
-      setPinInput('');
-      setPinConfirmInput('');
-    } catch {
-      setAuthError('Erro de conexão ao salvar o PIN. Recarregue a página e tente novamente.');
+
+      setAuthError('Servidor da API indisponível (404). Recarregue a página e tente novamente.');
+    } catch (err) {
+      if (isFirestorePermissionError(err)) {
+        onPermissionDenied?.();
+        setAuthError('Publique as regras atualizadas do Firestore no Console do Firebase.');
+      } else {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Erro de conexão ao salvar o PIN. Recarregue a página e tente novamente.',
+        );
+      }
     } finally {
       setAuthLoading(false);
     }
@@ -238,29 +307,55 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
     setAuthLoading(true);
     setAuthError(null);
     try {
-      const res = await fetch('/api/admin/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin: clean }),
-      });
-      const data = (await res.json().catch(() => ({}))) as { token?: string; error?: string };
-      if (!res.ok || !data.token) {
-        setAuthError(
-          data.error ||
-            (res.status === 404
-              ? 'Servidor da API indisponível (404). Se estiver no link compartilhado, atualize/republique o app.'
-              : res.status === 401
-                ? 'PIN incorreto. Tente novamente.'
-                : `Erro ao validar PIN (${res.status}).`),
-        );
+      let apiReachable = false;
+      try {
+        const res = await fetch('/api/admin/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin: clean }),
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (res.status !== 404 && res.status < 500 && ct.includes('application/json')) {
+          apiReachable = true;
+          const data = (await res.json().catch(() => ({}))) as { token?: string; error?: string };
+          if (!res.ok || !data.token) {
+            setAuthError(
+              data.error ||
+                (res.status === 401
+                  ? 'PIN incorreto. Tente novamente.'
+                  : `Erro ao validar PIN (${res.status}).`),
+            );
+            return;
+          }
+          onAdminTokenChange(data.token);
+          setPinInput('');
+          return;
+        }
+      } catch {
+        apiReachable = false;
+      }
+
+      if (!apiReachable && isFirebaseConfigured) {
+        const token = await loginAdminPinFirestore(clean);
+        onAdminTokenChange(token);
+        setPinInput('');
         return;
       }
-      onAdminTokenChange(data.token);
-      setPinInput('');
-    } catch {
+
       setAuthError(
-        'Erro de conexão ao entrar no painel. Recarregue a página ou verifique se o link compartilhado foi republicado.',
+        'Erro de conexão ao entrar no painel. Recarregue a página ou tente novamente.',
       );
+    } catch (err) {
+      if (isFirestorePermissionError(err)) {
+        onPermissionDenied?.();
+        setAuthError('Publique as regras atualizadas do Firestore no Console do Firebase.');
+      } else {
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Erro de conexão ao entrar no painel. Recarregue a página e tente novamente.',
+        );
+      }
     } finally {
       setAuthLoading(false);
     }
@@ -274,16 +369,27 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
     setActionBusy(true);
     setFeedback(null);
     try {
-      const verifyRes = await fetch('/api/admin/verify', {
-        headers: { Authorization: `Bearer ${adminToken}` },
-      });
-      if (verifyRes.status === 401) {
-        onAdminTokenChange(null);
-        return;
+      if (adminToken !== FIRESTORE_ADMIN_SESSION_TOKEN) {
+        try {
+          const verifyRes = await fetch('/api/admin/verify', {
+            headers: { Authorization: `Bearer ${adminToken}` },
+          });
+          if (verifyRes.status === 401) {
+            onAdminTokenChange(null);
+            return;
+          }
+        } catch {
+          if (!isFirebaseConfigured) {
+            throw new Error('Sem conexão com o servidor para validar a sessão.');
+          }
+        }
       }
       const customMsg = await fn();
       setFeedback(typeof customMsg === 'string' && customMsg ? customMsg : fallbackSuccessMsg);
     } catch (err) {
+      if (isFirestorePermissionError(err)) {
+        onPermissionDenied?.();
+      }
       const msg = err instanceof Error ? err.message : '';
       setFeedback(msg || 'Não foi possível concluir a ação.');
     } finally {
@@ -702,12 +808,15 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
                     }
                     onClick={() =>
                       verifySessionAndRun(async () => {
+                        if (isFirebaseConfigured) {
+                          const res = await drawBingoPhraseFirestore();
+                          playBingoFanfare();
+                          setConfirmClearDraws(false);
+                          return `Frase #${res.drawnPhrases.length} sorteada: "${res.drawnPhrase}"`;
+                        }
                         const res = await adminBingoActionLocalApi(adminToken, 'draw');
                         if (res.gameState) {
                           onLocalBingoGameStateUpdate?.(res.gameState);
-                        }
-                        if (isFirebaseConfigured && res.drawnPhrases) {
-                          await syncDrawnPhrasesToFirestore(res.drawnPhrases);
                         }
                         playBingoFanfare();
                         setConfirmClearDraws(false);
@@ -730,12 +839,16 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
                     disabled={actionBusy || drawnPhrases.length === 0}
                     onClick={() =>
                       verifySessionAndRun(async () => {
+                        if (isFirebaseConfigured) {
+                          const res = await undoBingoDrawFirestore();
+                          setConfirmClearDraws(false);
+                          return res.removedPhrase
+                            ? `Última frase desfeita: "${res.removedPhrase}"`
+                            : 'Último sorteio desfeito.';
+                        }
                         const res = await adminBingoActionLocalApi(adminToken, 'undo-draw');
                         if (res.gameState) {
                           onLocalBingoGameStateUpdate?.(res.gameState);
-                        }
-                        if (isFirebaseConfigured && res.drawnPhrases) {
-                          await syncDrawnPhrasesToFirestore(res.drawnPhrases);
                         }
                         setConfirmClearDraws(false);
                         return res.removedPhrase
@@ -768,12 +881,13 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
                         onClick={() => {
                           setConfirmClearDraws(false);
                           verifySessionAndRun(async () => {
+                            if (isFirebaseConfigured) {
+                              await clearBingoDrawsFirestore();
+                              return 'Lista de frases sorteadas limpa.';
+                            }
                             const res = await adminBingoActionLocalApi(adminToken, 'clear-draws');
                             if (res.gameState) {
                               onLocalBingoGameStateUpdate?.(res.gameState);
-                            }
-                            if (isFirebaseConfigured) {
-                              await syncDrawnPhrasesToFirestore([]);
                             }
                             return 'Lista de frases sorteadas limpa.';
                           }, 'Sorteio limpo.');
@@ -1085,9 +1199,8 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
                     verifySessionAndRun(async () => {
                       if (isFirebaseConfigured) {
                         await startNewRoundInFirestore(gameState.roundNumber);
-                        const clearRes = await adminBingoActionLocalApi(adminToken, 'clear-draws');
-                        if (clearRes.gameState) {
-                          onLocalBingoGameStateUpdate?.(clearRes.gameState);
+                        if (adminToken !== FIRESTORE_ADMIN_SESSION_TOKEN) {
+                          await adminBingoActionLocalApi(adminToken, 'clear-draws').catch(() => {});
                         }
                       } else {
                         await adminBingoActionLocalApi(adminToken, 'new-round');
@@ -1128,12 +1241,10 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
                             verifySessionAndRun(async () => {
                               if (isFirebaseConfigured) {
                                 await resetAllGameInFirestore();
-                                const clearRes = await adminBingoActionLocalApi(
-                                  adminToken,
-                                  'clear-draws',
-                                );
-                                if (clearRes.gameState) {
-                                  onLocalBingoGameStateUpdate?.(clearRes.gameState);
+                                if (adminToken !== FIRESTORE_ADMIN_SESSION_TOKEN) {
+                                  await adminBingoActionLocalApi(adminToken, 'clear-draws').catch(
+                                    () => {},
+                                  );
                                 }
                               } else {
                                 await adminBingoActionLocalApi(adminToken, 'reset');

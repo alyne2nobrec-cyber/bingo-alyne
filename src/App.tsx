@@ -104,6 +104,10 @@ export default function App() {
   const syncedParticipantKeyRef = useRef<string>('');
   const prevLocalParticipantRef = useRef<Participant | null>(null);
 
+  const handlePermissionDenied = useCallback(() => {
+    setFirestoreNeedsRules(true);
+  }, []);
+
   const {
     quizState,
     setQuizState,
@@ -128,7 +132,7 @@ export default function App() {
     initialSyncDone,
     backendError,
     refreshHttpFallback,
-  } = useAlyneRealtime(participantId, adminToken, !isFirebaseConfigured);
+  } = useAlyneRealtime(participantId, adminToken, !isFirebaseConfigured, handlePermissionDenied);
 
   const persistParticipantId = useCallback((id: string | null) => {
     setParticipantId(id);
@@ -221,12 +225,7 @@ export default function App() {
   }, [participantId, persistParticipantId]);
 
   const effectiveGameState: PublicGameState = isFirebaseConfigured
-    ? {
-        ...firestoreGameState,
-        drawnPhrases: initialSyncDone
-          ? localBingo.gameState.drawnPhrases
-          : firestoreGameState.drawnPhrases,
-      }
+    ? firestoreGameState
     : localBingo.gameState;
   const effectiveParticipant = isFirebaseConfigured
     ? firestoreParticipant
@@ -241,9 +240,9 @@ export default function App() {
     }
   }, [initialSyncDone, participantId, localBingo.participant, persistParticipantId]);
 
-  // Sync Firestore participant identity to backend so Quiz, Photos, Correio & Alfabeto recognize them
+  // Keep reference clean when Firebase is disabled (local fallback syncs via WS/HTTP)
   useEffect(() => {
-    if (!isFirebaseConfigured || !firestoreParticipant) return;
+    if (isFirebaseConfigured || !firestoreParticipant) return;
     const syncKey = `${firestoreParticipant.id}:${firestoreParticipant.name}:${firestoreParticipant.recoveryCode}`;
     if (syncedParticipantKeyRef.current === syncKey) return;
     let cancelled = false;
@@ -461,6 +460,7 @@ export default function App() {
           adminToken={adminToken}
           onAdminTokenChange={setAdminToken}
           onBackToGame={closeAdminView}
+          onPermissionDenied={handlePermissionDenied}
         />
       ) : !effectiveParticipant ? (
         <JoinScreen

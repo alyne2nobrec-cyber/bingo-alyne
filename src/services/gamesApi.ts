@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isFirebaseConfigured } from '../firebase';
 import type { GameStatus, Participant, PublicGameState, RecoveryCandidate } from '../shared/bingo';
 import {
   ALPHABET_SCORING_CONFIG,
@@ -21,6 +22,48 @@ import {
   type QuizSettings,
   type SharedParticipant,
 } from '../shared/games';
+import {
+  FIRESTORE_ADMIN_SESSION_TOKEN,
+  authorizeCorreioEditFirestore,
+  controlQuizFirestore,
+  createQuizQuestionFirestore,
+  declareCorreioWinnerFirestore,
+  declarePhotoWinnerFirestore,
+  deleteCorreioAdminFirestore,
+  deleteCorreioMessageFirestore,
+  deletePhotoAdminFirestore,
+  deletePhotoFirestore,
+  deleteQuizQuestionFirestore,
+  editCorreioMessageFirestore,
+  editPhotoFirestore,
+  endAlphabetRoundFirestore,
+  exportCorreioResultsFirestore,
+  exportPhotosResultsFirestore,
+  fetchAdminAlphabetFirestore,
+  fetchAdminCorreioFirestore,
+  fetchAdminPhotosFirestore,
+  fetchAdminQuizFirestore,
+  nextAlphabetRoundFirestore,
+  nextQuizQuestionFirestore,
+  publishAlphabetRoundFirestore,
+  resetAlphabetGameFirestore,
+  reviewAlphabetRoundFirestore,
+  startAlphabetRoundFirestore,
+  startQuizFirestore,
+  submitAlphabetAnswerFirestore,
+  submitCorreioMessageFirestore,
+  submitQuizAnswerFirestore,
+  subscribeAllGamesFirestore,
+  updateAlphabetLettersFirestore,
+  updateAlphabetSettingsFirestore,
+  updateCorreioSettingsFirestore,
+  updatePhotoSettingsFirestore,
+  updateQuizQuestionFirestore,
+  updateQuizSettingsFirestore,
+  uploadPhotoFirestore,
+  voteOnCorreioFirestore,
+  voteOnPhotoFirestore,
+} from './gamesFirestore';
 
 async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -126,10 +169,11 @@ export async function adminBingoActionLocalApi(
 }
 
 /* ============================================================================
- * QUIZ API (INDIVIDUAL / NO SEU RITMO)
+ * QUIZ API (FIRESTORE + SERVER FALLBACK)
  * ============================================================================ */
 
 export async function startQuizApi(participantId: string) {
+  if (isFirebaseConfigured) return startQuizFirestore(participantId);
   return apiJson<{ state: PublicQuizState }>('/api/quiz/start', {
     method: 'POST',
     body: JSON.stringify({ participantId }),
@@ -141,6 +185,7 @@ export async function submitQuizAnswerApi(
   questionId: string,
   selectedIndex: number,
 ) {
+  if (isFirebaseConfigured) return submitQuizAnswerFirestore(participantId, questionId, selectedIndex);
   return apiJson<{ state: PublicQuizState }>('/api/quiz/answer', {
     method: 'POST',
     body: JSON.stringify({ participantId, questionId, selectedIndex }),
@@ -148,6 +193,7 @@ export async function submitQuizAnswerApi(
 }
 
 export async function nextQuizQuestionApi(participantId: string) {
+  if (isFirebaseConfigured) return nextQuizQuestionFirestore(participantId);
   return apiJson<{ state: PublicQuizState }>('/api/quiz/next', {
     method: 'POST',
     body: JSON.stringify({ participantId }),
@@ -155,12 +201,14 @@ export async function nextQuizQuestionApi(participantId: string) {
 }
 
 export async function fetchAdminQuizApi(token: string): Promise<AdminQuizState> {
+  if (isFirebaseConfigured) return fetchAdminQuizFirestore();
   return apiJson<AdminQuizState>('/api/admin/quiz/state', {
     headers: adminHeaders(token),
   });
 }
 
 export async function updateQuizSettingsApi(token: string, settings: Partial<QuizSettings>) {
+  if (isFirebaseConfigured) return updateQuizSettingsFirestore(settings);
   return apiJson<{ settings: QuizSettings; adminState: AdminQuizState }>('/api/admin/quiz/settings', {
     method: 'PUT',
     headers: adminHeaders(token),
@@ -172,6 +220,7 @@ export async function createQuizQuestionApi(
   token: string,
   input: { prompt: string; options: [string, string, string, string]; correctIndex: number; funFact?: string },
 ) {
+  if (isFirebaseConfigured) return createQuizQuestionFirestore(input);
   return apiJson<{ question: QuizQuestion; adminState: AdminQuizState }>(
     '/api/admin/quiz/questions',
     {
@@ -187,6 +236,7 @@ export async function updateQuizQuestionApi(
   questionId: string,
   input: { prompt: string; options: [string, string, string, string]; correctIndex: number; funFact?: string },
 ) {
+  if (isFirebaseConfigured) return updateQuizQuestionFirestore(questionId, input);
   return apiJson<{ question: QuizQuestion; adminState: AdminQuizState }>(
     `/api/admin/quiz/questions/${encodeURIComponent(questionId)}`,
     {
@@ -198,6 +248,7 @@ export async function updateQuizQuestionApi(
 }
 
 export async function deleteQuizQuestionApi(token: string, questionId: string) {
+  if (isFirebaseConfigured) return deleteQuizQuestionFirestore(questionId);
   return apiJson<{ adminState: AdminQuizState }>(
     `/api/admin/quiz/questions/${encodeURIComponent(questionId)}`,
     {
@@ -208,6 +259,7 @@ export async function deleteQuizQuestionApi(token: string, questionId: string) {
 }
 
 export async function controlQuizApi(token: string, action: 'finish' | 'reopen' | 'reset') {
+  if (isFirebaseConfigured) return controlQuizFirestore(action);
   return apiJson<{ adminState: AdminQuizState }>('/api/admin/quiz/control', {
     method: 'POST',
     headers: adminHeaders(token),
@@ -216,7 +268,7 @@ export async function controlQuizApi(token: string, action: 'finish' | 'reopen' 
 }
 
 /* ============================================================================
- * CLICK & AWARDS (FOTOS) API
+ * CLICK & AWARDS (FOTOS) API (FIRESTORE + SERVER FALLBACK)
  * ============================================================================ */
 
 export async function uploadPhotoApi(
@@ -224,6 +276,7 @@ export async function uploadPhotoApi(
   imageDataBase64: string,
   caption: string,
 ) {
+  if (isFirebaseConfigured) return uploadPhotoFirestore(participantId, imageDataBase64, caption);
   return apiJson<{ entry: PhotoEntryPublic; state: PublicPhotosState }>('/api/photos/upload', {
     method: 'POST',
     body: JSON.stringify({ participantId, imageDataBase64, caption }),
@@ -235,6 +288,7 @@ export async function editPhotoApi(
   photoId: string,
   input: { imageDataBase64?: string; caption?: string },
 ) {
+  if (isFirebaseConfigured) return editPhotoFirestore(participantId, photoId, input);
   return apiJson<{ entry: PhotoEntryPublic; state: PublicPhotosState }>(
     `/api/photos/${encodeURIComponent(photoId)}`,
     {
@@ -245,6 +299,7 @@ export async function editPhotoApi(
 }
 
 export async function deletePhotoApi(participantId: string, photoId: string) {
+  if (isFirebaseConfigured) return deletePhotoFirestore(participantId, photoId);
   return apiJson<{ state: PublicPhotosState }>(
     `/api/photos/${encodeURIComponent(photoId)}`,
     {
@@ -255,6 +310,7 @@ export async function deletePhotoApi(participantId: string, photoId: string) {
 }
 
 export async function voteOnPhotoApi(participantId: string, photoId: string, score: number) {
+  if (isFirebaseConfigured) return voteOnPhotoFirestore(participantId, photoId, score);
   return apiJson<{ state: PublicPhotosState }>('/api/photos/vote', {
     method: 'POST',
     body: JSON.stringify({ participantId, photoId, score }),
@@ -262,6 +318,7 @@ export async function voteOnPhotoApi(participantId: string, photoId: string, sco
 }
 
 export async function fetchAdminPhotosApi(token: string): Promise<AdminPhotosState> {
+  if (isFirebaseConfigured) return fetchAdminPhotosFirestore();
   return apiJson<AdminPhotosState>('/api/admin/photos/state', {
     headers: adminHeaders(token),
   });
@@ -271,6 +328,7 @@ export async function updatePhotoSettingsApi(
   token: string,
   settings: Partial<PhotoCompetitionSettings>,
 ) {
+  if (isFirebaseConfigured) return updatePhotoSettingsFirestore(settings);
   return apiJson<{ adminState: AdminPhotosState }>('/api/admin/photos/settings', {
     method: 'PUT',
     headers: adminHeaders(token),
@@ -279,6 +337,7 @@ export async function updatePhotoSettingsApi(
 }
 
 export async function deletePhotoAdminApi(token: string, photoId: string) {
+  if (isFirebaseConfigured) return deletePhotoAdminFirestore(photoId);
   return apiJson<{ adminState: AdminPhotosState }>(
     `/api/admin/photos/${encodeURIComponent(photoId)}`,
     {
@@ -293,6 +352,7 @@ export async function declarePhotoWinnerApi(
   tieBreakerRule: 'none' | 'highest_single_photo' | 'highest_average' | 'manual',
   manualParticipantIds?: string[],
 ) {
+  if (isFirebaseConfigured) return declarePhotoWinnerFirestore(tieBreakerRule, manualParticipantIds);
   return apiJson<{ declaration: PhotoWinnerDeclaration; adminState: AdminPhotosState }>(
     '/api/admin/photos/declare-winner',
     {
@@ -304,16 +364,18 @@ export async function declarePhotoWinnerApi(
 }
 
 export async function exportPhotosResultsApi(token: string) {
+  if (isFirebaseConfigured) return exportPhotosResultsFirestore();
   return apiJson<Record<string, unknown>>('/api/admin/photos/export', {
     headers: adminHeaders(token),
   });
 }
 
 /* ============================================================================
- * CORREIO ELEGANTE DO CAOS API
+ * CORREIO ELEGANTE DO CAOS API (FIRESTORE + SERVER FALLBACK)
  * ============================================================================ */
 
 export async function submitCorreioMessageApi(participantId: string, content: string) {
+  if (isFirebaseConfigured) return submitCorreioMessageFirestore(participantId, content);
   return apiJson<{ state: PublicCorreioState }>('/api/correio/message', {
     method: 'POST',
     body: JSON.stringify({ participantId, content }),
@@ -321,6 +383,7 @@ export async function submitCorreioMessageApi(participantId: string, content: st
 }
 
 export async function editCorreioMessageApi(participantId: string, content: string) {
+  if (isFirebaseConfigured) return editCorreioMessageFirestore(participantId, content);
   return apiJson<{ state: PublicCorreioState }>('/api/correio/message', {
     method: 'PUT',
     body: JSON.stringify({ participantId, content }),
@@ -328,6 +391,7 @@ export async function editCorreioMessageApi(participantId: string, content: stri
 }
 
 export async function deleteCorreioMessageApi(participantId: string, messageId: string) {
+  if (isFirebaseConfigured) return deleteCorreioMessageFirestore(participantId, messageId);
   return apiJson<{ state: PublicCorreioState }>(
     `/api/correio/message/${encodeURIComponent(messageId)}`,
     {
@@ -338,6 +402,7 @@ export async function deleteCorreioMessageApi(participantId: string, messageId: 
 }
 
 export async function voteOnCorreioApi(participantId: string, messageId: string, score: number) {
+  if (isFirebaseConfigured) return voteOnCorreioFirestore(participantId, messageId, score);
   return apiJson<{ state: PublicCorreioState }>('/api/correio/vote', {
     method: 'POST',
     body: JSON.stringify({ participantId, messageId, score }),
@@ -345,6 +410,7 @@ export async function voteOnCorreioApi(participantId: string, messageId: string,
 }
 
 export async function fetchAdminCorreioApi(token: string): Promise<AdminCorreioState> {
+  if (isFirebaseConfigured) return fetchAdminCorreioFirestore();
   return apiJson<AdminCorreioState>('/api/admin/correio/state', {
     headers: adminHeaders(token),
   });
@@ -354,6 +420,7 @@ export async function updateCorreioSettingsApi(
   token: string,
   settings: Partial<CorreioSettings>,
 ) {
+  if (isFirebaseConfigured) return updateCorreioSettingsFirestore(settings);
   return apiJson<{ adminState: AdminCorreioState }>('/api/admin/correio/settings', {
     method: 'PUT',
     headers: adminHeaders(token),
@@ -366,6 +433,7 @@ export async function authorizeCorreioEditApi(
   participantId: string,
   allow: boolean,
 ) {
+  if (isFirebaseConfigured) return authorizeCorreioEditFirestore(participantId, allow);
   return apiJson<{ adminState: AdminCorreioState }>('/api/admin/correio/authorize-edit', {
     method: 'POST',
     headers: adminHeaders(token),
@@ -374,6 +442,7 @@ export async function authorizeCorreioEditApi(
 }
 
 export async function deleteCorreioAdminApi(token: string, messageId: string) {
+  if (isFirebaseConfigured) return deleteCorreioAdminFirestore(messageId);
   return apiJson<{ adminState: AdminCorreioState }>(
     `/api/admin/correio/${encodeURIComponent(messageId)}`,
     {
@@ -388,6 +457,7 @@ export async function declareCorreioWinnerApi(
   tieBreakerRule: 'none' | 'most_votes' | 'manual',
   manualParticipantIds?: string[],
 ) {
+  if (isFirebaseConfigured) return declareCorreioWinnerFirestore(tieBreakerRule, manualParticipantIds);
   return apiJson<{ declaration: CorreioWinnerDeclaration; adminState: AdminCorreioState }>(
     '/api/admin/correio/declare-winner',
     {
@@ -399,13 +469,14 @@ export async function declareCorreioWinnerApi(
 }
 
 export async function exportCorreioResultsApi(token: string) {
+  if (isFirebaseConfigured) return exportCorreioResultsFirestore();
   return apiJson<Record<string, unknown>>('/api/admin/correio/export', {
     headers: adminHeaders(token),
   });
 }
 
 /* ============================================================================
- * CORRIDA DO ALFABETO API
+ * CORRIDA DO ALFABETO API (FIRESTORE + SERVER FALLBACK)
  * ============================================================================ */
 
 export interface SubmitAlphabetAnswerResponse {
@@ -426,6 +497,9 @@ export async function submitAlphabetAnswerApi(
   word: string,
   forceUnverified = false,
 ): Promise<SubmitAlphabetAnswerResponse> {
+  if (isFirebaseConfigured) {
+    return submitAlphabetAnswerFirestore(participantId, letter, word, forceUnverified);
+  }
   return apiJson<SubmitAlphabetAnswerResponse>('/api/alphabet/answer', {
     method: 'POST',
     body: JSON.stringify({ participantId, letter, word, forceUnverified }),
@@ -433,6 +507,7 @@ export async function submitAlphabetAnswerApi(
 }
 
 export async function fetchAdminAlphabetApi(token: string): Promise<AdminAlphabetState> {
+  if (isFirebaseConfigured) return fetchAdminAlphabetFirestore();
   return apiJson<AdminAlphabetState>('/api/admin/alphabet/state', {
     headers: adminHeaders(token),
   });
@@ -442,6 +517,7 @@ export async function updateAlphabetSettingsApi(
   token: string,
   settings: { strictMode?: boolean; durationMinutes?: number },
 ) {
+  if (isFirebaseConfigured) return updateAlphabetSettingsFirestore(settings);
   return apiJson<{ adminState: AdminAlphabetState }>('/api/admin/alphabet/settings', {
     method: 'PUT',
     headers: adminHeaders(token),
@@ -453,6 +529,7 @@ export async function updateAlphabetLettersApi(
   token: string,
   input: { reroll?: boolean; letters?: string[]; durationMinutes?: number },
 ) {
+  if (isFirebaseConfigured) return updateAlphabetLettersFirestore(input);
   return apiJson<{ adminState: AdminAlphabetState }>('/api/admin/alphabet/letters', {
     method: 'PUT',
     headers: adminHeaders(token),
@@ -461,6 +538,7 @@ export async function updateAlphabetLettersApi(
 }
 
 export async function startAlphabetRoundApi(token: string, durationMinutes?: number) {
+  if (isFirebaseConfigured) return startAlphabetRoundFirestore(durationMinutes);
   return apiJson<{ adminState: AdminAlphabetState }>('/api/admin/alphabet/start', {
     method: 'POST',
     headers: adminHeaders(token),
@@ -469,6 +547,7 @@ export async function startAlphabetRoundApi(token: string, durationMinutes?: num
 }
 
 export async function endAlphabetRoundApi(token: string) {
+  if (isFirebaseConfigured) return endAlphabetRoundFirestore();
   return apiJson<{ adminState: AdminAlphabetState }>('/api/admin/alphabet/end', {
     method: 'POST',
     headers: adminHeaders(token),
@@ -487,6 +566,7 @@ export async function reviewAlphabetRoundApi(
     targetKey?: string;
   },
 ) {
+  if (isFirebaseConfigured) return reviewAlphabetRoundFirestore(input);
   return apiJson<{ adminState: AdminAlphabetState }>('/api/admin/alphabet/review', {
     method: 'POST',
     headers: adminHeaders(token),
@@ -495,6 +575,7 @@ export async function reviewAlphabetRoundApi(
 }
 
 export async function publishAlphabetRoundApi(token: string) {
+  if (isFirebaseConfigured) return publishAlphabetRoundFirestore();
   return apiJson<{ adminState: AdminAlphabetState }>('/api/admin/alphabet/publish', {
     method: 'POST',
     headers: adminHeaders(token),
@@ -503,6 +584,7 @@ export async function publishAlphabetRoundApi(token: string) {
 }
 
 export async function nextAlphabetRoundApi(token: string) {
+  if (isFirebaseConfigured) return nextAlphabetRoundFirestore();
   return apiJson<{ adminState: AdminAlphabetState }>('/api/admin/alphabet/next-round', {
     method: 'POST',
     headers: adminHeaders(token),
@@ -511,6 +593,7 @@ export async function nextAlphabetRoundApi(token: string) {
 }
 
 export async function resetAlphabetGameApi(token: string) {
+  if (isFirebaseConfigured) return resetAlphabetGameFirestore();
   return apiJson<{ adminState: AdminAlphabetState }>('/api/admin/alphabet/reset', {
     method: 'POST',
     headers: adminHeaders(token),
@@ -519,15 +602,30 @@ export async function resetAlphabetGameApi(token: string) {
 }
 
 export async function suggestAlphabetAiReviewApi(token: string) {
-  return apiJson<{ suggestions: AlphabetAiSuggestion[] }>('/api/admin/alphabet/ai-suggest', {
-    method: 'POST',
-    headers: adminHeaders(token),
-    body: JSON.stringify({}),
-  });
+  if (token === FIRESTORE_ADMIN_SESSION_TOKEN) {
+    throw new Error(
+      'A revisão automática com IA precisa do servidor conectado. Você pode aprovar, invalidar e mesclar respostas manualmente logo abaixo.',
+    );
+  }
+  try {
+    return await apiJson<{ suggestions: AlphabetAiSuggestion[] }>('/api/admin/alphabet/ai-suggest', {
+      method: 'POST',
+      headers: adminHeaders(token),
+      body: JSON.stringify({}),
+    });
+  } catch (err) {
+    const status = (err as { status?: number } | null)?.status;
+    if (status === 404 || status === 401) {
+      throw new Error(
+        'A revisão automática com IA está disponível apenas no link principal do servidor. Você pode revisar tudo manualmente logo abaixo.',
+      );
+    }
+    throw err;
+  }
 }
 
 /* ============================================================================
- * REAL-TIME WEBSOCKET + FALLBACK HOOK
+ * REAL-TIME HOOK (FIRESTORE PRIMARY + WEBSOCKET/HTTP FALLBACK)
  * ============================================================================ */
 
 const INITIAL_QUIZ_STATE: PublicQuizState = {
@@ -625,6 +723,7 @@ export function useAlyneRealtime(
   participantId: string | null,
   adminToken: string | null,
   useLocalBingoFallback: boolean,
+  onPermissionDenied?: () => void,
 ) {
   const [quizState, setQuizState] = useState<PublicQuizState>(INITIAL_QUIZ_STATE);
   const [adminQuizState, setAdminQuizState] = useState<AdminQuizState | null>(null);
@@ -655,10 +754,15 @@ export function useAlyneRealtime(
   const wsRef = useRef<WebSocket | null>(null);
   const participantIdRef = useRef(participantId);
   const adminTokenRef = useRef(adminToken);
+  const onPermissionDeniedRef = useRef(onPermissionDenied);
   participantIdRef.current = participantId;
   adminTokenRef.current = adminToken;
+  onPermissionDeniedRef.current = onPermissionDenied;
 
   const refreshHttpFallback = useCallback(async () => {
+    if (isFirebaseConfigured) {
+      return;
+    }
     const qParam = participantIdRef.current
       ? `?participantId=${encodeURIComponent(participantIdRef.current)}`
       : '';
@@ -727,12 +831,59 @@ export function useAlyneRealtime(
     }
   }, [useLocalBingoFallback]);
 
+  // Firestore real-time mode (works across all browsers & Shared App URLs!)
   useEffect(() => {
+    if (!isFirebaseConfigured || typeof window === 'undefined') return;
+
+    setBackendError(null);
+    const unsubscribe = subscribeAllGamesFirestore({
+      participantId,
+      isAdmin: Boolean(adminToken),
+      onQuizUpdate: (pub, admin) => {
+        setQuizState(pub);
+        if (admin) setAdminQuizState(admin);
+      },
+      onPhotosUpdate: (pub, admin) => {
+        setPhotosState(pub);
+        if (admin) setAdminPhotosState(admin);
+      },
+      onCorreioUpdate: (pub, admin) => {
+        setCorreioState(pub);
+        if (admin) setAdminCorreioState(admin);
+      },
+      onAlphabetUpdate: (pub, admin) => {
+        setAlphabetState(pub);
+        if (admin) setAdminAlphabetState(admin);
+      },
+      onClockOffset: (offsetMs) => setClockOffsetMs(offsetMs),
+      onReady: () => {
+        setWsConnected(true);
+        setBackendError(null);
+        setInitialSyncDone(true);
+      },
+      onPermissionDenied: () => {
+        setInitialSyncDone(true);
+        onPermissionDeniedRef.current?.();
+      },
+      onError: (err) => {
+        setInitialSyncDone(true);
+        setBackendError(err.message || 'Erro ao sincronizar com o Firebase Firestore.');
+      },
+    });
+
+    return () => {
+      unsubscribe();
+    };
+  }, [participantId, adminToken]);
+
+  // Express HTTP + WS fallback when Firebase is NOT configured
+  useEffect(() => {
+    if (isFirebaseConfigured) return;
     refreshHttpFallback();
   }, [refreshHttpFallback, participantId, adminToken]);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (isFirebaseConfigured || typeof window === 'undefined') return;
 
     let cancelled = false;
     let reconnectTimer: number | null = null;
@@ -887,6 +1038,7 @@ export function useAlyneRealtime(
 
   // Push identity updates over existing WS without reconnecting
   useEffect(() => {
+    if (isFirebaseConfigured) return;
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(
@@ -901,7 +1053,7 @@ export function useAlyneRealtime(
 
   // Refresh immediately when returning to the tab or waking up mobile screen
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (isFirebaseConfigured || typeof window === 'undefined') return;
     const handleResume = () => {
       if (document.visibilityState === 'visible') {
         refreshHttpFallback();
@@ -917,6 +1069,7 @@ export function useAlyneRealtime(
 
   // Polling: fast fallback when WS is down, gentle safety-net sync even when WS is open
   useEffect(() => {
+    if (isFirebaseConfigured) return;
     const intervalMs = wsConnected ? 10000 : 2500;
     const id = window.setInterval(() => {
       if (!wsConnected || document.visibilityState === 'visible') {
@@ -952,3 +1105,4 @@ export function useAlyneRealtime(
     refreshHttpFallback,
   };
 }
+

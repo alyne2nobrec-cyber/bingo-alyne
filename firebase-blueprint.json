@@ -225,12 +225,153 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AdminConfig": {
+      "title": "AdminConfig",
+      "description": "Salted scrypt hash of the organizer access PIN.",
+      "type": "object",
+      "properties": {
+        "hash": { "type": "string", "minLength": 128, "maxLength": 128 },
+        "salt": { "type": "string", "minLength": 32, "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hash", "salt", "updatedAt"]
+    },
+    "QuizState": {
+      "title": "QuizState",
+      "description": "Shared Quiz settings and questions list.",
+      "type": "object",
+      "properties": {
+        "settings": { "type": "object" },
+        "questions": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["settings", "questions", "updatedAt"]
+    },
+    "QuizEntry": {
+      "title": "QuizEntry",
+      "description": "Individual participant Quiz progress and submitted answers.",
+      "type": "object",
+      "properties": {
+        "participantId": { "type": "string" },
+        "started": { "type": "boolean" },
+        "currentQuestionId": { "type": ["string", "null"] },
+        "questionStartedAtMs": { "type": ["integer", "null"] },
+        "completed": { "type": "boolean" },
+        "answers": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "participantId",
+        "started",
+        "currentQuestionId",
+        "questionStartedAtMs",
+        "completed",
+        "answers",
+        "updatedAt"
+      ]
+    },
+    "CorreioState": {
+      "title": "CorreioState",
+      "description": "Correio Elegante settings, edit authorizations, and winner declaration.",
+      "type": "object",
+      "properties": {
+        "settings": { "type": "object" },
+        "editAuthorizedParticipantIds": { "type": "array" },
+        "winnerDeclaration": { "type": ["object", "null"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["settings", "editAuthorizedParticipantIds", "winnerDeclaration", "updatedAt"]
+    },
+    "CorreioMessage": {
+      "title": "CorreioMessage",
+      "description": "Correio Elegante message and map of participant votes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "participantId": { "type": "string" },
+        "content": { "type": "string" },
+        "votes": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "participantId", "content", "votes", "createdAt", "updatedAt"]
+    },
+    "PhotosState": {
+      "title": "PhotosState",
+      "description": "Click & Awards settings and winner declaration.",
+      "type": "object",
+      "properties": {
+        "settings": { "type": "object" },
+        "winnerDeclaration": { "type": ["object", "null"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["settings", "winnerDeclaration", "updatedAt"]
+    },
+    "AlphabetState": {
+      "title": "AlphabetState",
+      "description": "Corrida do Alfabeto live round state, merges, and past rounds history.",
+      "type": "object",
+      "properties": {
+        "strictMode": { "type": "boolean" },
+        "currentRound": { "type": "object" },
+        "pastRounds": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["strictMode", "currentRound", "pastRounds", "updatedAt"]
+    },
+    "AlphabetAnswer": {
+      "title": "AlphabetAnswer",
+      "description": "Single locked letter answer submitted by a guest in Corrida do Alfabeto.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "roundNumber": { "type": "integer" },
+        "participantId": { "type": "string" },
+        "letter": { "type": "string" },
+        "word": { "type": "string" },
+        "normalizedWord": { "type": "string" },
+        "dictionaryStatus": { "type": "string", "enum": ["verified", "unverified"] },
+        "adminApproved": { "type": "boolean" },
+        "invalidatedByAdmin": { "type": "boolean" },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "submittedAtClientMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "roundNumber",
+        "participantId",
+        "letter",
+        "word",
+        "normalizedWord",
+        "dictionaryStatus",
+        "adminApproved",
+        "invalidatedByAdmin",
+        "submittedAt",
+        "submittedAtClientMs",
+        "updatedAt"
+      ]
+    },
+    "AlphabetPresence": {
+      "title": "AlphabetPresence",
+      "description": "Heartbeat document tracking active guests in Corrida do Alfabeto.",
+      "type": "object",
+      "properties": {
+        "participantId": { "type": "string" },
+        "lastSeenAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participantId", "lastSeenAt"]
     }
   },
   "firestore": {
     "/game/current": {
       "schema": { "$ref": "#/entities/GameState" },
       "description": "Singleton document holding current round number and active/closed status."
+    },
+    "/config/admin": {
+      "schema": { "$ref": "#/entities/AdminConfig" },
+      "description": "Organizer PIN hash and salt."
     },
     "/participants/{participantId}": {
       "schema": { "$ref": "#/entities/Participant" },
@@ -242,7 +383,39 @@
     },
     "/photos/{photoId}": {
       "schema": { "$ref": "#/entities/PhotoIndex" },
-      "description": "Photo index linking Cloudinary public IDs, owner names, and cumulative scores."
+      "description": "Photo index linking Cloudinary public IDs or compressed inline photos, owner names, and cumulative scores."
+    },
+    "/games/quiz": {
+      "schema": { "$ref": "#/entities/QuizState" },
+      "description": "Singleton document with Quiz settings and questions."
+    },
+    "/quiz_entries/{participantId}": {
+      "schema": { "$ref": "#/entities/QuizEntry" },
+      "description": "Guest Quiz progress and answers."
+    },
+    "/games/correio": {
+      "schema": { "$ref": "#/entities/CorreioState" },
+      "description": "Singleton document with Correio Elegante settings and winner declaration."
+    },
+    "/correio_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/CorreioMessage" },
+      "description": "Guest Correio Elegante messages and votes."
+    },
+    "/games/photos": {
+      "schema": { "$ref": "#/entities/PhotosState" },
+      "description": "Singleton document with Click & Awards settings and winner declaration."
+    },
+    "/games/alphabet": {
+      "schema": { "$ref": "#/entities/AlphabetState" },
+      "description": "Singleton document with Corrida do Alfabeto current round, merges, and past rounds."
+    },
+    "/alphabet_answers/{answerId}": {
+      "schema": { "$ref": "#/entities/AlphabetAnswer" },
+      "description": "Guest answers per letter and round in Corrida do Alfabeto."
+    },
+    "/alphabet_presence/{participantId}": {
+      "schema": { "$ref": "#/entities/AlphabetPresence" },
+      "description": "Presence heartbeat documents for online guest count."
     }
   }
 }

@@ -8,7 +8,7 @@ import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { WebSocket, WebSocketServer } from 'ws';
 import { GoogleGenAI, Type } from '@google/genai';
 import { isCloudinaryConfigured } from './server/cloudinary.ts';
-import { initDictionary } from './server/dictionary.ts';
+import { checkWord, initDictionary } from './server/dictionary.ts';
 import { isServerFirebaseConfigured, serverDb } from './server/firebaseClient.ts';
 import {
   UPLOADS_DIR,
@@ -1130,6 +1130,20 @@ app.post('/api/alphabet/answer', async (req, res) => {
         ? 409
         : 400;
     res.status(code).json({ error: msg });
+  }
+});
+
+app.get('/api/alphabet/check-word', async (req, res) => {
+  const word = typeof req.query.word === 'string' ? req.query.word.trim() : '';
+  if (!word) {
+    res.json({ dictionaryStatus: 'verified' });
+    return;
+  }
+  try {
+    const dictionaryStatus = await checkWord(word);
+    res.json({ dictionaryStatus });
+  } catch {
+    res.json({ dictionaryStatus: 'verified' });
   }
 });
 

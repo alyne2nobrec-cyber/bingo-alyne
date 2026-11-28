@@ -96,6 +96,146 @@ service cloud.firestore {
         && data.validatedAt == request.time;
     }
 
+    function isValidPhotoIndex(data) {
+      return data.keys().hasAll([
+          'id', 'cloudinaryPublicId', 'imageUrl', 'participantId',
+          'ownerName', 'caption', 'totalScore', 'voteCount', 'votes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'cloudinaryPublicId', 'imageUrl', 'participantId',
+          'ownerName', 'caption', 'totalScore', 'voteCount', 'votes',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.cloudinaryPublicId is string && data.cloudinaryPublicId.size() >= 1 && data.cloudinaryPublicId.size() <= 256
+        && data.imageUrl is string && data.imageUrl.size() >= 5 && data.imageUrl.size() <= 750000
+        && isValidId(data.participantId)
+        && data.ownerName is string && data.ownerName.size() >= 2 && data.ownerName.size() <= 40
+        && data.caption is string && data.caption.size() <= 140
+        && data.totalScore is int && data.totalScore >= 0 && data.totalScore <= 100000
+        && data.voteCount is int && data.voteCount >= 0 && data.voteCount <= 10000
+        && data.votes is map && data.votes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidQuizDoc(data) {
+      return data.keys().hasAll(['settings', 'questions', 'updatedAt'])
+        && data.keys().hasOnly(['settings', 'questions', 'updatedAt'])
+        && data.settings is map
+        && data.settings.status in ['open', 'closed']
+        && data.settings.timerSeconds in [0, 10, 15, 20, 30]
+        && data.settings.speedBonusEnabled is bool
+        && data.settings.revealAnswersImmediately is bool
+        && data.settings.showRanking is bool
+        && data.questions is list
+        && data.questions.size() <= 100
+        && (data.questions.size() == 0 || (data.questions[0] is map && data.questions[0].prompt is string))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidQuizEntry(data) {
+      return data.keys().hasAll([
+          'participantId', 'started', 'currentQuestionId',
+          'questionStartedAtMs', 'completed', 'answers', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'participantId', 'started', 'currentQuestionId',
+          'questionStartedAtMs', 'completed', 'answers', 'updatedAt'
+        ])
+        && isValidId(data.participantId)
+        && data.started is bool
+        && (data.currentQuestionId == null || (data.currentQuestionId is string && data.currentQuestionId.size() <= 128))
+        && (data.questionStartedAtMs == null || data.questionStartedAtMs is int)
+        && data.completed is bool
+        && data.answers is map && data.answers.size() <= 150
+        && data.updatedAt == request.time;
+    }
+
+    function isValidCorreioDoc(data) {
+      return data.keys().hasAll(['settings', 'editAuthorizedParticipantIds', 'winnerDeclaration', 'updatedAt'])
+        && data.keys().hasOnly(['settings', 'editAuthorizedParticipantIds', 'winnerDeclaration', 'updatedAt'])
+        && data.settings is map
+        && data.settings.status in ['open', 'closed']
+        && data.settings.submissionsOpen is bool
+        && data.settings.votingOpen is bool
+        && data.settings.showAuthors is bool
+        && data.settings.showRanking is bool
+        && data.settings.allowVoteEdit is bool
+        && data.editAuthorizedParticipantIds is list
+        && data.editAuthorizedParticipantIds.size() <= 500
+        && (data.winnerDeclaration == null || data.winnerDeclaration is map)
+        && data.updatedAt == request.time;
+    }
+
+    function isValidCorreioMessage(data) {
+      return data.keys().hasAll(['id', 'participantId', 'content', 'votes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'participantId', 'content', 'votes', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.participantId)
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 500
+        && data.votes is map && data.votes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPhotosConfigDoc(data) {
+      return data.keys().hasAll(['settings', 'winnerDeclaration', 'updatedAt'])
+        && data.keys().hasOnly(['settings', 'winnerDeclaration', 'updatedAt'])
+        && data.settings is map
+        && data.settings.status in ['open', 'closed']
+        && data.settings.uploadsOpen is bool
+        && data.settings.votingOpen is bool
+        && data.settings.maxPhotosPerParticipant is int
+        && data.settings.maxPhotosPerParticipant >= 1
+        && data.settings.maxPhotosPerParticipant <= 20
+        && data.settings.showAuthors is bool
+        && data.settings.showRanking is bool
+        && data.settings.allowVoteEdit is bool
+        && (data.winnerDeclaration == null || data.winnerDeclaration is map)
+        && data.updatedAt == request.time;
+    }
+
+    function isValidAlphabetStateDoc(data) {
+      return data.keys().hasAll(['strictMode', 'currentRound', 'pastRounds', 'updatedAt'])
+        && data.keys().hasOnly(['strictMode', 'currentRound', 'pastRounds', 'updatedAt'])
+        && data.strictMode is bool
+        && data.currentRound is map
+        && data.currentRound.roundNumber is int && data.currentRound.roundNumber >= 1
+        && data.currentRound.status in ['waiting', 'running', 'closed', 'published']
+        && data.currentRound.durationMinutes is int
+        && data.currentRound.durationMinutes >= 1 && data.currentRound.durationMinutes <= 20
+        && data.currentRound.letters is list && data.currentRound.letters.size() == 5
+        && data.pastRounds is list && data.pastRounds.size() <= 50
+        && data.updatedAt == request.time;
+    }
+
+    function isValidAlphabetAnswer(data) {
+      return data.keys().hasAll([
+          'id', 'roundNumber', 'participantId', 'letter', 'word',
+          'normalizedWord', 'dictionaryStatus', 'adminApproved',
+          'invalidatedByAdmin', 'submittedAt', 'submittedAtClientMs', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'roundNumber', 'participantId', 'letter', 'word',
+          'normalizedWord', 'dictionaryStatus', 'adminApproved',
+          'invalidatedByAdmin', 'submittedAt', 'submittedAtClientMs', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.roundNumber is int && data.roundNumber >= 1
+        && isValidId(data.participantId)
+        && data.letter is string && data.letter.size() == 1
+        && data.word is string && data.word.size() >= 2 && data.word.size() <= 40
+        && data.normalizedWord is string && data.normalizedWord.size() >= 1 && data.normalizedWord.size() <= 40
+        && data.dictionaryStatus in ['verified', 'unverified']
+        && data.adminApproved is bool
+        && data.invalidatedByAdmin is bool
+        && data.submittedAt is timestamp
+        && data.submittedAtClientMs is int
+        && data.updatedAt == request.time;
+    }
+
     match /test/connection {
       allow get: if true;
     }
@@ -136,6 +276,109 @@ service cloud.firestore {
         && incoming().id == winnerId
         && isValidWinner(incoming());
       allow delete: if isValidId(winnerId);
+    }
+
+    match /photos/{photoId} {
+      allow get: if isValidId(photoId);
+      allow list: if true;
+      allow create: if isValidId(photoId)
+        && incoming().id == photoId
+        && incoming().createdAt == request.time
+        && isValidPhotoIndex(incoming());
+      allow update: if isValidId(photoId)
+        && isValidPhotoIndex(incoming())
+        && incoming().id == existing().id
+        && incoming().participantId == existing().participantId
+        && incoming().createdAt == existing().createdAt
+        && (
+          (
+            incoming().cloudinaryPublicId == existing().cloudinaryPublicId
+            && incoming().imageUrl == existing().imageUrl
+            && incoming().caption == existing().caption
+          )
+          ||
+          (
+            existing().voteCount == 0
+            && existing().totalScore == 0
+            && existing().votes.size() == 0
+            && incoming().voteCount == 0
+            && incoming().totalScore == 0
+            && incoming().votes.size() == 0
+          )
+        );
+      allow delete: if isValidId(photoId);
+    }
+
+    match /games/quiz {
+      allow get: if true;
+      allow create, update: if isValidQuizDoc(incoming());
+    }
+
+    match /quiz_entries/{participantId} {
+      allow get: if isValidId(participantId);
+      allow list: if true;
+      allow create, update: if isValidId(participantId)
+        && incoming().participantId == participantId
+        && isValidQuizEntry(incoming());
+      allow delete: if isValidId(participantId);
+    }
+
+    match /games/correio {
+      allow get: if true;
+      allow create, update: if isValidCorreioDoc(incoming());
+    }
+
+    match /correio_messages/{messageId} {
+      allow get: if isValidId(messageId);
+      allow list: if true;
+      allow create: if isValidId(messageId)
+        && incoming().id == messageId
+        && incoming().createdAt == request.time
+        && isValidCorreioMessage(incoming());
+      allow update: if isValidId(messageId)
+        && isValidCorreioMessage(incoming())
+        && incoming().id == existing().id
+        && incoming().participantId == existing().participantId
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(messageId);
+    }
+
+    match /games/photos {
+      allow get: if true;
+      allow create, update: if isValidPhotosConfigDoc(incoming());
+    }
+
+    match /games/alphabet {
+      allow get: if true;
+      allow create, update: if isValidAlphabetStateDoc(incoming());
+    }
+
+    match /alphabet_answers/{answerId} {
+      allow get: if isValidId(answerId);
+      allow list: if true;
+      allow create: if isValidId(answerId)
+        && incoming().id == answerId
+        && incoming().submittedAt == request.time
+        && isValidAlphabetAnswer(incoming());
+      allow update: if isValidId(answerId)
+        && isValidAlphabetAnswer(incoming())
+        && incoming().id == existing().id
+        && incoming().roundNumber == existing().roundNumber
+        && incoming().participantId == existing().participantId
+        && incoming().letter == existing().letter
+        && incoming().submittedAt == existing().submittedAt;
+      allow delete: if isValidId(answerId);
+    }
+
+    match /alphabet_presence/{participantId} {
+      allow get: if isValidId(participantId);
+      allow list: if true;
+      allow create, update: if isValidId(participantId)
+        && incoming().keys().hasAll(['participantId', 'lastSeenAt'])
+        && incoming().keys().hasOnly(['participantId', 'lastSeenAt'])
+        && incoming().participantId == participantId
+        && incoming().lastSeenAt == request.time;
+      allow delete: if isValidId(participantId);
     }
   }
 }`;
@@ -195,10 +438,10 @@ export const FirestoreSetupBanner: React.FC<FirestoreSetupBannerProps> = ({ onRe
           <ShieldAlert className="w-5 h-5 text-[#D62828] shrink-0 mt-0.5" />
           <div>
             <p className="font-bold">
-              Falta publicar as regras do Firestore no projeto <span className="font-mono">{projectLabel}</span>
+              Atualize as regras do Firestore no projeto <span className="font-mono">{projectLabel}</span> para liberar todos os 5 jogos ao vivo
             </p>
             <p className="text-xs text-[#6E474B] mt-0.5">
-              Copie as regras, cole em Firestore Database → Regras no Console do Firebase e clique em Publicar.
+              Clique em Copiar regras, cole em Firestore Database → Regras no Console do Firebase, clique em Publicar e depois em Já publiquei.
             </p>
           </div>
         </div>
