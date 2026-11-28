@@ -8,7 +8,7 @@ import {
   type AlphabetReviewGroup,
   type AlphabetRound,
   type AlphabetRoundRankingEntry,
-} from './games';
+} from './games.ts';
 
 export const ALPHABET_LETTER_POOL = [
   'A',

@@ -7,9 +7,9 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { WebSocket, WebSocketServer } from 'ws';
 import { GoogleGenAI, Type } from '@google/genai';
-import { isCloudinaryConfigured } from './server/cloudinary';
-import { initDictionary } from './server/dictionary';
-import { isServerFirebaseConfigured, serverDb } from './server/firebaseClient';
+import { isCloudinaryConfigured } from './server/cloudinary.ts';
+import { initDictionary } from './server/dictionary.ts';
+import { isServerFirebaseConfigured, serverDb } from './server/firebaseClient.ts';
 import {
   UPLOADS_DIR,
   advanceParticipantQuiz,
@@ -74,7 +74,7 @@ import {
   validateLocalBingoWinner,
   voteOnCorreioMessage,
   voteOnPhoto,
-} from './server/store';
+} from './server/store.ts';
 
 dotenv.config();
 
@@ -1413,6 +1413,10 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 async function startServer() {
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Rota da API não encontrada.' });
+  });
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -1433,21 +1437,27 @@ async function startServer() {
     });
   }
 
-  await initDictionary().catch((err) => {
-    console.warn('Initial dictionary preload skipped:', err);
-  });
-
   registerAlphabetTimerHandler(() => {
     broadcastAlphabetUpdate();
-  });
-
-  await hydratePhotosFromFirestore().catch((err) => {
-    console.warn('Initial Firestore photo hydration skipped:', err);
   });
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Alyne Games server listening on http://0.0.0.0:${PORT}`);
   });
+
+  initDictionary().catch((err) => {
+    console.warn('Initial dictionary preload skipped:', err);
+  });
+
+  hydratePhotosFromFirestore()
+    .then((hydrated) => {
+      if (hydrated > 0) {
+        broadcastPhotosUpdate();
+      }
+    })
+    .catch((err) => {
+      console.warn('Initial Firestore photo hydration skipped:', err);
+    });
 }
 
 startServer().catch((err) => {

@@ -8,7 +8,7 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { serverDb } from './firebaseClient';
+import { serverDb } from './firebaseClient.ts';
 
 export interface IndexedPhotoDoc {
   id: string;

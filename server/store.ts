@@ -17,7 +17,7 @@ import {
   type RecoveryCandidate,
   type WinnerRecord,
   type WinningLine,
-} from '../src/shared/bingo';
+} from '../src/shared/bingo.ts';
 import {
   ALPHABET_SCORING_CONFIG,
   INITIAL_QUIZ_QUESTIONS,
@@ -55,7 +55,7 @@ import {
   type QuizSettings,
   type QuizTimerDuration,
   type SharedParticipant,
-} from '../src/shared/games';
+} from '../src/shared/games.ts';
 import {
   drawRoundLetters,
   normalizeAlphabetWord,
@@ -63,20 +63,20 @@ import {
   computeCumulativeAlphabetRanking,
   validateAlphabetWordInput,
   validateRoundLetters,
-} from '../src/shared/alphabet';
+} from '../src/shared/alphabet.ts';
 import {
   deleteImageFromCloudinary,
   isCloudinaryConfigured,
   uploadImageToCloudinary,
-} from './cloudinary';
-import { checkWord, hasDictionaryWord } from './dictionary';
+} from './cloudinary.ts';
+import { checkWord, hasDictionaryWord } from './dictionary.ts';
 import {
   createPhotoIndexInFirestore,
   deletePhotoIndexInFirestore,
   fetchAllPhotoIndexesFromFirestore,
   updatePhotoMetadataInFirestore,
   updatePhotoScoreInFirestore,
-} from './photoFirestoreIndex';
+} from './photoFirestoreIndex.ts';
 
 export const DATA_DIR = path.resolve(process.cwd(), 'data');
 export const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');

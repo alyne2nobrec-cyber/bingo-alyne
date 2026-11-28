@@ -135,15 +135,24 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
   useEffect(() => {
     fetch('/api/admin/auth-status')
       .then(async (res) => {
-        const data = await res.json();
-        if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as {
+          configured?: boolean;
+          mode?: 'env' | 'claimed' | 'unconfigured';
+          error?: string;
+        } | null;
+        if (!res.ok || !data || typeof data.configured !== 'boolean') {
           setAuthError(
-            data.error ||
-              'Publique as regras do arquivo firestore.rules no Console do Firebase para liberar o acesso.',
+            data?.error ||
+              (res.status === 404
+                ? 'Servidor da API indisponível (404). Se estiver no link compartilhado, atualize/republique o app.'
+                : 'Não foi possível consultar o status do painel da organização.'),
           );
           return;
         }
-        setAuthStatus(data);
+        setAuthStatus({
+          configured: data.configured,
+          mode: data.mode || (data.configured ? 'claimed' : 'unconfigured'),
+        });
       })
       .catch(() => {});
   }, []);
@@ -194,9 +203,14 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pin: clean }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setAuthError(data.error || 'Erro ao configurar PIN.');
+      const data = (await res.json().catch(() => ({}))) as { token?: string; error?: string };
+      if (!res.ok || !data.token) {
+        setAuthError(
+          data.error ||
+            (res.status === 404
+              ? 'Servidor da API indisponível (404). Se estiver no link compartilhado, atualize/republique o app.'
+              : `Erro ao configurar PIN (${res.status}).`),
+        );
         return;
       }
       setAuthStatus({ configured: true, mode: 'claimed' });
@@ -225,9 +239,16 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pin: clean }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setAuthError(data.error || 'PIN incorreto.');
+      const data = (await res.json().catch(() => ({}))) as { token?: string; error?: string };
+      if (!res.ok || !data.token) {
+        setAuthError(
+          data.error ||
+            (res.status === 404
+              ? 'Servidor da API indisponível (404). Se estiver no link compartilhado, atualize/republique o app.'
+              : res.status === 401
+                ? 'PIN incorreto. Tente novamente.'
+                : `Erro ao validar PIN (${res.status}).`),
+        );
         return;
       }
       onAdminTokenChange(data.token);

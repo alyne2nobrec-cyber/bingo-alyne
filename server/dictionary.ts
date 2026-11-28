@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { stripAccents } from '../src/shared/alphabet';
-import type { AlphabetDictionaryStatus } from '../src/shared/games';
+import { stripAccents } from '../src/shared/alphabet.ts';
+import type { AlphabetDictionaryStatus } from '../src/shared/games.ts';
 
 interface WordsPtModule {
   init: (options: { removeNames?: boolean }, cb: (err?: Error) => void) => void;
