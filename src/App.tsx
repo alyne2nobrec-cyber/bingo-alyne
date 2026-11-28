@@ -124,7 +124,9 @@ export default function App() {
     localBingo,
     setLocalBingo,
     clockOffsetMs,
+    wsConnected,
     initialSyncDone,
+    backendError,
     refreshHttpFallback,
   } = useAlyneRealtime(participantId, adminToken, !isFirebaseConfigured);
 
@@ -239,12 +241,12 @@ export default function App() {
     }
   }, [initialSyncDone, participantId, localBingo.participant, persistParticipantId]);
 
-  // Sync Firestore participant identity to backend so Quiz, Photos & Correio recognize them
+  // Sync Firestore participant identity to backend so Quiz, Photos, Correio & Alfabeto recognize them
   useEffect(() => {
     if (!isFirebaseConfigured || !firestoreParticipant) return;
     const syncKey = `${firestoreParticipant.id}:${firestoreParticipant.name}:${firestoreParticipant.recoveryCode}`;
     if (syncedParticipantKeyRef.current === syncKey) return;
-    syncedParticipantKeyRef.current = syncKey;
+    let cancelled = false;
     syncParticipantWithServer({
       id: firestoreParticipant.id,
       name: firestoreParticipant.name,
@@ -252,10 +254,16 @@ export default function App() {
       createdAt: firestoreParticipant.createdAt,
     })
       .then(() => {
-        refreshHttpFallback();
+        if (!cancelled) {
+          syncedParticipantKeyRef.current = syncKey;
+          refreshHttpFallback();
+        }
       })
       .catch(() => {});
-  }, [firestoreParticipant, refreshHttpFallback]);
+    return () => {
+      cancelled = true;
+    };
+  }, [firestoreParticipant, wsConnected, refreshHttpFallback]);
 
   // Handle Bingo winner celebrations in both Firestore and server-backed modes
   useEffect(() => {
@@ -521,6 +529,8 @@ export default function App() {
           participant={effectiveParticipant}
           alphabetState={alphabetState}
           clockOffsetMs={clockOffsetMs}
+          backendError={initialSyncDone ? backendError : null}
+          onRetrySync={refreshHttpFallback}
           onAlphabetStateUpdate={setAlphabetState}
           onBackToHub={() => setActiveGame('hub')}
           onOpenAdmin={openAdminView}

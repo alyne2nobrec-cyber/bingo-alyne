@@ -32,7 +32,11 @@ async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
   });
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) {
-    throw new Error(data.error || `Erro na requisição (${res.status})`);
+    const err = new Error(data.error || `Erro na requisição (${res.status})`) as Error & {
+      status?: number;
+    };
+    err.status = res.status;
+    throw err;
   }
   return data;
 }
@@ -646,6 +650,7 @@ export function useAlyneRealtime(
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [wsConnected, setWsConnected] = useState(false);
   const [initialSyncDone, setInitialSyncDone] = useState(false);
+  const [backendError, setBackendError] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const participantIdRef = useRef(participantId);
@@ -672,6 +677,7 @@ export function useAlyneRealtime(
       setPhotosState(photos);
       setCorreioState(correio);
       setAlphabetState(alphabet);
+      setBackendError(null);
       setLocalBingo((prev) => ({
         ...prev,
         gameState: bingoRes.gameState,
@@ -704,8 +710,18 @@ export function useAlyneRealtime(
           }
         }
       }
-    } catch {
-      // Transient polling errors ignored
+    } catch (err) {
+      const status = (err as { status?: number } | null)?.status;
+      const msg = err instanceof Error ? err.message : '';
+      if (status === 404 || msg.includes('404')) {
+        setBackendError(
+          'Servidor ao vivo dos jogos não respondeu neste link (404). Se você acabou de atualizar o app, republique o link compartilhado e abra o organizador e os jogadores no mesmo link.',
+        );
+      } else {
+        setBackendError(
+          'Sem conexão com o servidor ao vivo dos jogos. Verifique sua internet ou tente reconectar.',
+        );
+      }
     } finally {
       setInitialSyncDone(true);
     }
@@ -720,14 +736,17 @@ export function useAlyneRealtime(
 
     let cancelled = false;
     let reconnectTimer: number | null = null;
+    let pingTimer: number | null = null;
     let backoffMs = 1000;
 
     function connect() {
       if (cancelled) return;
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const connectParticipantId = participantIdRef.current;
+      const connectAdminToken = adminTokenRef.current;
       const params = new URLSearchParams();
-      if (participantIdRef.current) params.set('p', participantIdRef.current);
-      if (adminTokenRef.current) params.set('adminToken', adminTokenRef.current);
+      if (connectParticipantId) params.set('p', connectParticipantId);
+      if (connectAdminToken) params.set('adminToken', connectAdminToken);
       const wsUrl = `${proto}//${window.location.host}/ws?${params.toString()}`;
 
       const ws = new WebSocket(wsUrl);
@@ -736,6 +755,27 @@ export function useAlyneRealtime(
       ws.onopen = () => {
         backoffMs = 1000;
         setWsConnected(true);
+        setBackendError(null);
+
+        if (
+          participantIdRef.current !== connectParticipantId ||
+          adminTokenRef.current !== connectAdminToken
+        ) {
+          ws.send(
+            JSON.stringify({
+              type: 'identity:update',
+              participantId: participantIdRef.current,
+              adminToken: adminTokenRef.current,
+            }),
+          );
+        }
+
+        if (pingTimer !== null) window.clearInterval(pingTimer);
+        pingTimer = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 25000);
       };
 
       ws.onmessage = (event) => {
@@ -757,6 +797,9 @@ export function useAlyneRealtime(
             participant?: Participant | null;
             adminParticipants?: Participant[];
           };
+
+          if (msg.type === 'pong') return;
+          setBackendError(null);
 
           if (msg.type === 'state:init') {
             if (msg.quiz) {
@@ -812,6 +855,10 @@ export function useAlyneRealtime(
       };
 
       ws.onclose = () => {
+        if (pingTimer !== null) {
+          window.clearInterval(pingTimer);
+          pingTimer = null;
+        }
         setWsConnected(false);
         wsRef.current = null;
         if (!cancelled) {
@@ -830,6 +877,7 @@ export function useAlyneRealtime(
     return () => {
       cancelled = true;
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (pingTimer !== null) window.clearInterval(pingTimer);
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
@@ -851,10 +899,30 @@ export function useAlyneRealtime(
     }
   }, [participantId, adminToken]);
 
-  // Safety-net polling when WebSocket is disconnected
+  // Refresh immediately when returning to the tab or waking up mobile screen
   useEffect(() => {
-    if (wsConnected) return;
-    const id = window.setInterval(refreshHttpFallback, 4000);
+    if (typeof window === 'undefined') return;
+    const handleResume = () => {
+      if (document.visibilityState === 'visible') {
+        refreshHttpFallback();
+      }
+    };
+    window.addEventListener('focus', handleResume);
+    document.addEventListener('visibilitychange', handleResume);
+    return () => {
+      window.removeEventListener('focus', handleResume);
+      document.removeEventListener('visibilitychange', handleResume);
+    };
+  }, [refreshHttpFallback]);
+
+  // Polling: fast fallback when WS is down, gentle safety-net sync even when WS is open
+  useEffect(() => {
+    const intervalMs = wsConnected ? 10000 : 2500;
+    const id = window.setInterval(() => {
+      if (!wsConnected || document.visibilityState === 'visible') {
+        refreshHttpFallback();
+      }
+    }, intervalMs);
     return () => window.clearInterval(id);
   }, [wsConnected, refreshHttpFallback]);
 
@@ -880,6 +948,7 @@ export function useAlyneRealtime(
     clockOffsetMs,
     wsConnected,
     initialSyncDone,
+    backendError,
     refreshHttpFallback,
   };
 }

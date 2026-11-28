@@ -27,6 +27,8 @@ import {
   editCorreioMessage,
   editPhotoEntry,
   endAlphabetRoundNow,
+  ensureParticipantLoaded,
+  flushPersistSync,
   getAdminAlphabetState,
   getAdminCorreioState,
   getAdminPhotosState,
@@ -400,6 +402,7 @@ app.post('/api/participants/sync', (req, res) => {
     const createdAt = typeof req.body?.createdAt === 'string' ? req.body.createdAt : undefined;
     const synced = syncParticipantRecord({ id, name, recoveryCode, createdAt });
     broadcastQuizUpdate();
+    broadcastAlphabetUpdate();
     res.json({ participant: synced });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Dados inválidos.' });
@@ -414,6 +417,7 @@ app.post('/api/participants/join', (req, res) => {
     if (result.participant) {
       broadcastBingoUpdate();
       broadcastQuizUpdate();
+      broadcastAlphabetUpdate();
     }
     res.json(result);
   } catch (err) {
@@ -557,14 +561,16 @@ app.post('/api/admin/bingo/clear-draws', requireAdmin, (_req, res) => {
  * QUIZ ROUTES (INDIVIDUAL / NO SEU RITMO)
  * ============================================================================ */
 
-app.get('/api/quiz/state', (req, res) => {
+app.get('/api/quiz/state', async (req, res) => {
   const participantId = typeof req.query.participantId === 'string' ? req.query.participantId : null;
+  if (participantId) await ensureParticipantLoaded(participantId);
   res.json(getPublicQuizState(participantId, getConnectedParticipantIds()));
 });
 
-app.post('/api/quiz/start', (req, res) => {
+app.post('/api/quiz/start', async (req, res) => {
   try {
     const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
+    if (participantId) await ensureParticipantLoaded(participantId);
     startParticipantQuiz(participantId);
     broadcastQuizUpdate();
     res.json({
@@ -577,11 +583,12 @@ app.post('/api/quiz/start', (req, res) => {
   }
 });
 
-app.post('/api/quiz/answer', (req, res) => {
+app.post('/api/quiz/answer', async (req, res) => {
   try {
     const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
     const questionId = typeof req.body?.questionId === 'string' ? req.body.questionId : '';
     const selectedIndex = Number(req.body?.selectedIndex);
+    if (participantId) await ensureParticipantLoaded(participantId);
     const answer = submitQuizAnswer(participantId, questionId, selectedIndex);
     broadcastQuizUpdate();
     res.json({
@@ -595,9 +602,10 @@ app.post('/api/quiz/answer', (req, res) => {
   }
 });
 
-app.post('/api/quiz/next', (req, res) => {
+app.post('/api/quiz/next', async (req, res) => {
   try {
     const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
+    if (participantId) await ensureParticipantLoaded(participantId);
     advanceParticipantQuiz(participantId);
     broadcastQuizUpdate();
     res.json({
@@ -702,8 +710,9 @@ app.post('/api/admin/quiz/control', requireAdmin, (req, res) => {
  * CLICK & AWARDS (FOTOS) ROUTES
  * ============================================================================ */
 
-app.get('/api/photos/state', (req, res) => {
+app.get('/api/photos/state', async (req, res) => {
   const participantId = typeof req.query.participantId === 'string' ? req.query.participantId : null;
+  if (participantId) await ensureParticipantLoaded(participantId);
   res.json(getPublicPhotosState(participantId));
 });
 
@@ -714,6 +723,7 @@ app.post('/api/photos/upload', async (req, res) => {
       typeof req.body?.imageDataBase64 === 'string' ? req.body.imageDataBase64 : '';
     const caption = typeof req.body?.caption === 'string' ? req.body.caption : '';
 
+    if (participantId) await ensureParticipantLoaded(participantId);
     const entry = await uploadPhotoEntry({ participantId, imageDataBase64, caption });
     broadcastPhotosUpdate();
     res.status(201).json({
@@ -791,6 +801,7 @@ app.post('/api/photos/vote', async (req, res) => {
     const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
     const photoId = typeof req.body?.photoId === 'string' ? req.body.photoId : '';
     const score = Number(req.body?.score);
+    if (participantId) await ensureParticipantLoaded(participantId);
     await voteOnPhoto(participantId, photoId, score);
     broadcastPhotosUpdate();
     res.json({ state: getPublicPhotosState(participantId) });
@@ -889,15 +900,17 @@ app.get('/api/admin/photos/export', requireAdmin, (_req, res) => {
  * CORREIO ELEGANTE DO CAOS ROUTES
  * ============================================================================ */
 
-app.get('/api/correio/state', (req, res) => {
+app.get('/api/correio/state', async (req, res) => {
   const participantId = typeof req.query.participantId === 'string' ? req.query.participantId : null;
+  if (participantId) await ensureParticipantLoaded(participantId);
   res.json(getPublicCorreioState(participantId));
 });
 
-app.post('/api/correio/message', (req, res) => {
+app.post('/api/correio/message', async (req, res) => {
   try {
     const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
     const content = typeof req.body?.content === 'string' ? req.body.content : '';
+    if (participantId) await ensureParticipantLoaded(participantId);
     const message = submitCorreioMessage(participantId, content);
     broadcastCorreioUpdate();
     res.status(201).json({
@@ -966,11 +979,12 @@ app.delete('/api/correio/message/:id', (req, res) => {
   handleDeleteCorreioMessage(req, res, req.params.id);
 });
 
-app.post('/api/correio/vote', (req, res) => {
+app.post('/api/correio/vote', async (req, res) => {
   try {
     const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
     const messageId = typeof req.body?.messageId === 'string' ? req.body.messageId : '';
     const score = Number(req.body?.score);
+    if (participantId) await ensureParticipantLoaded(participantId);
     voteOnCorreioMessage(participantId, messageId, score);
     broadcastCorreioUpdate();
     res.json({ state: getPublicCorreioState(participantId) });
@@ -1052,8 +1066,9 @@ app.get('/api/admin/correio/export', requireAdmin, (_req, res) => {
  * CORRIDA DO ALFABETO ROUTES
  * ============================================================================ */
 
-app.get('/api/alphabet/state', (req, res) => {
+app.get('/api/alphabet/state', async (req, res) => {
   const participantId = typeof req.query.participantId === 'string' ? req.query.participantId : null;
+  if (participantId) await ensureParticipantLoaded(participantId);
   res.json(getPublicAlphabetState(participantId, getConnectedParticipantIds()));
 });
 
@@ -1064,6 +1079,7 @@ app.post('/api/alphabet/answer', async (req, res) => {
     const word = typeof req.body?.word === 'string' ? req.body.word : '';
     const forceUnverified = Boolean(req.body?.forceUnverified);
 
+    if (participantId) await ensureParticipantLoaded(participantId);
     const outcome = await submitAlphabetAnswer({
       participantId,
       letter,
@@ -1336,31 +1352,45 @@ server.on('upgrade', (req, socket, head) => {
     const meta: ClientMeta = { ws, participantId, isAdmin };
     wsClients.add(meta);
 
-    // Send full initial state snapshot
-    const connectedIds = getConnectedParticipantIds();
-    sendJson(ws, {
-      type: 'state:init',
-      quiz: getPublicQuizState(participantId, connectedIds),
-      photos: getPublicPhotosState(participantId),
-      correio: getPublicCorreioState(participantId),
-      alphabet: getPublicAlphabetState(participantId, connectedIds),
-      bingo: {
-        gameState: getLocalPublicGameState(),
-        participant: participantId ? getLocalBingoParticipant(participantId) : null,
-      },
-      ...(isAdmin
-        ? {
-            adminQuiz: getAdminQuizState(connectedIds),
-            adminPhotos: getAdminPhotosState(),
-            adminCorreio: getAdminCorreioState(),
-            adminAlphabet: getAdminAlphabetState(connectedIds),
-            adminBingoParticipants: listLocalBingoParticipants(),
-          }
-        : {}),
-    });
+    const sendSnapshotToClient = () => {
+      const connectedIds = getConnectedParticipantIds();
+      sendJson(ws, {
+        type: 'state:init',
+        quiz: getPublicQuizState(meta.participantId, connectedIds),
+        photos: getPublicPhotosState(meta.participantId),
+        correio: getPublicCorreioState(meta.participantId),
+        alphabet: getPublicAlphabetState(meta.participantId, connectedIds),
+        bingo: {
+          gameState: getLocalPublicGameState(),
+          participant: meta.participantId ? getLocalBingoParticipant(meta.participantId) : null,
+        },
+        ...(meta.isAdmin
+          ? {
+              adminQuiz: getAdminQuizState(connectedIds),
+              adminPhotos: getAdminPhotosState(),
+              adminCorreio: getAdminCorreioState(),
+              adminAlphabet: getAdminAlphabetState(connectedIds),
+              adminBingoParticipants: listLocalBingoParticipants(),
+            }
+          : {}),
+      });
+    };
 
+    sendSnapshotToClient();
     broadcastQuizUpdate();
     broadcastAlphabetUpdate();
+
+    if (participantId && !getParticipantById(participantId)) {
+      ensureParticipantLoaded(participantId)
+        .then((loaded) => {
+          if (loaded && ws.readyState === WebSocket.OPEN) {
+            sendSnapshotToClient();
+            broadcastQuizUpdate();
+            broadcastAlphabetUpdate();
+          }
+        })
+        .catch(() => {});
+    }
 
     ws.on('message', (raw) => {
       try {
@@ -1369,35 +1399,32 @@ server.on('upgrade', (req, socket, head) => {
           participantId?: string | null;
           adminToken?: string | null;
         };
+        if (msg.type === 'ping') {
+          sendJson(ws, { type: 'pong', serverNow: Date.now() });
+          return;
+        }
         if (msg.type === 'identity:update') {
           meta.participantId = typeof msg.participantId === 'string' ? msg.participantId : null;
           meta.isAdmin =
             typeof msg.adminToken === 'string' && msg.adminToken.length > 0
               ? verifyAdminToken(msg.adminToken)
               : false;
-          const nextConnected = getConnectedParticipantIds();
-          sendJson(ws, {
-            type: 'state:init',
-            quiz: getPublicQuizState(meta.participantId, nextConnected),
-            photos: getPublicPhotosState(meta.participantId),
-            correio: getPublicCorreioState(meta.participantId),
-            alphabet: getPublicAlphabetState(meta.participantId, nextConnected),
-            bingo: {
-              gameState: getLocalPublicGameState(),
-              participant: meta.participantId ? getLocalBingoParticipant(meta.participantId) : null,
-            },
-            ...(meta.isAdmin
-              ? {
-                  adminQuiz: getAdminQuizState(nextConnected),
-                  adminPhotos: getAdminPhotosState(),
-                  adminCorreio: getAdminCorreioState(),
-                  adminAlphabet: getAdminAlphabetState(nextConnected),
-                  adminBingoParticipants: listLocalBingoParticipants(),
-                }
-              : {}),
-          });
+          sendSnapshotToClient();
           broadcastQuizUpdate();
           broadcastAlphabetUpdate();
+
+          if (meta.participantId && !getParticipantById(meta.participantId)) {
+            const targetPid = meta.participantId;
+            ensureParticipantLoaded(targetPid)
+              .then((loaded) => {
+                if (loaded && ws.readyState === WebSocket.OPEN && meta.participantId === targetPid) {
+                  sendSnapshotToClient();
+                  broadcastQuizUpdate();
+                  broadcastAlphabetUpdate();
+                }
+              })
+              .catch(() => {});
+          }
         }
       } catch {
         // Ignore malformed WS packets
@@ -1458,6 +1485,14 @@ async function startServer() {
     .catch((err) => {
       console.warn('Initial Firestore photo hydration skipped:', err);
     });
+  process.on('SIGTERM', () => {
+    flushPersistSync();
+    process.exit(0);
+  });
+  process.on('SIGINT', () => {
+    flushPersistSync();
+    process.exit(0);
+  });
 }
 
 startServer().catch((err) => {

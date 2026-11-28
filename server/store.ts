@@ -70,6 +70,8 @@ import {
   uploadImageToCloudinary,
 } from './cloudinary.ts';
 import { checkWord, hasDictionaryWord } from './dictionary.ts';
+import { doc, getDoc } from 'firebase/firestore';
+import { serverDb } from './firebaseClient.ts';
 import {
   createPhotoIndexInFirestore,
   deletePhotoIndexInFirestore,
@@ -367,6 +369,20 @@ export const store: StoreState = loadStateFromDisk();
 let persistTimer: NodeJS.Timeout | null = null;
 let persistChain: Promise<void> = Promise.resolve();
 
+export function flushPersistSync(): void {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  try {
+    const tmpFile = `${STATE_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(store), 'utf8');
+    fs.renameSync(tmpFile, STATE_FILE);
+  } catch (err) {
+    console.error('Failed to flush store synchronously:', err);
+  }
+}
+
 export function schedulePersist(): void {
   if (persistTimer) return;
   persistTimer = setTimeout(() => {
@@ -428,7 +444,7 @@ export function getLocalAdminPin(): { hash: string; salt: string } | null {
 
 export function setLocalAdminPin(hash: string, salt: string): void {
   store.adminPin = { hash, salt };
-  schedulePersist();
+  flushPersistSync();
 }
 
 /* ============================================================================
@@ -504,6 +520,53 @@ export function syncParticipantRecord(input: {
 
 export function getParticipantById(id: string): StoredParticipant | null {
   return store.participants[id] ?? null;
+}
+
+const participantHydrationInFlight = new Map<string, Promise<StoredParticipant | null>>();
+
+export async function ensureParticipantLoaded(id: string): Promise<StoredParticipant | null> {
+  const cleanId = typeof id === 'string' ? id.trim() : '';
+  if (!cleanId || !/^[a-zA-Z0-9_-]{4,128}$/.test(cleanId)) {
+    return null;
+  }
+  const existing = store.participants[cleanId];
+  if (existing) return existing;
+  if (!serverDb) return null;
+
+  const inflight = participantHydrationInFlight.get(cleanId);
+  if (inflight) return inflight;
+
+  const task = (async () => {
+    try {
+      const snap = await getDoc(doc(serverDb, 'participants', cleanId));
+      if (!snap.exists()) return null;
+      const data = snap.data();
+      const name = typeof data.name === 'string' ? data.name.trim() : '';
+      if (name.length < 2) return null;
+      const recoveryCode = typeof data.recoveryCode === 'string' ? data.recoveryCode.trim() : '';
+      const rawCreatedAt = data.createdAt;
+      const createdAt =
+        rawCreatedAt && typeof rawCreatedAt === 'object' && 'toDate' in rawCreatedAt && typeof rawCreatedAt.toDate === 'function'
+          ? (rawCreatedAt.toDate() as Date).toISOString()
+          : typeof rawCreatedAt === 'string'
+            ? rawCreatedAt
+            : undefined;
+      syncParticipantRecord({
+        id: cleanId,
+        name,
+        recoveryCode,
+        createdAt,
+      });
+      return store.participants[cleanId] ?? null;
+    } catch {
+      return null;
+    } finally {
+      participantHydrationInFlight.delete(cleanId);
+    }
+  })();
+
+  participantHydrationInFlight.set(cleanId, task);
+  return task;
 }
 
 export function joinLocalParticipant(
@@ -2802,7 +2865,7 @@ export function startAlphabetRound(durationMinutes?: number): AlphabetRound {
   round.endsAt = now + round.durationMinutes * 60 * 1000;
   round.closedAt = null;
   round.publishedAt = null;
-  schedulePersist();
+  flushPersistSync();
   scheduleAlphabetRoundTimer();
   return round;
 }
@@ -2815,7 +2878,7 @@ export function endAlphabetRoundNow(): AlphabetRound {
   clearAlphabetRoundTimer();
   round.status = 'closed';
   round.closedAt = Date.now();
-  schedulePersist();
+  flushPersistSync();
   return round;
 }
 
@@ -2827,7 +2890,7 @@ export function publishAlphabetRound(): AlphabetRound {
   }
   round.status = 'published';
   round.publishedAt = Date.now();
-  schedulePersist();
+  flushPersistSync();
   return round;
 }
 
@@ -2865,7 +2928,7 @@ export function nextAlphabetRound(): AlphabetRound {
   };
 
   clearAlphabetRoundTimer();
-  schedulePersist();
+  flushPersistSync();
   return store.alphabet.currentRound;
 }
 
@@ -2887,7 +2950,7 @@ export function resetAlphabetGame(): AlphabetRound {
     pastRounds: [],
     answers: [],
   };
-  schedulePersist();
+  flushPersistSync();
   return store.alphabet.currentRound;
 }
 

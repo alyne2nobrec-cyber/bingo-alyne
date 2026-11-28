@@ -28,6 +28,8 @@ interface AlphabetViewProps {
   participant: Participant;
   alphabetState: PublicAlphabetState;
   clockOffsetMs: number;
+  backendError?: string | null;
+  onRetrySync?: () => void;
   onAlphabetStateUpdate: (next: PublicAlphabetState) => void;
   onBackToHub: () => void;
   onOpenAdmin: () => void;
@@ -45,6 +47,8 @@ export const AlphabetView: React.FC<AlphabetViewProps> = ({
   participant,
   alphabetState,
   clockOffsetMs,
+  backendError,
+  onRetrySync,
   onAlphabetStateUpdate,
   onBackToHub,
   onOpenAdmin,
@@ -294,6 +298,27 @@ export const AlphabetView: React.FC<AlphabetViewProps> = ({
             </div>
           )}
         </section>
+
+        {backendError && (
+          <div
+            role="alert"
+            className="px-4 py-3.5 rounded-2xl bg-[#FEF3C7] border-2 border-[#D97706] text-xs sm:text-sm font-bold text-[#2B1215] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-5 h-5 text-[#B45309] shrink-0 mt-0.5" />
+              <span>{backendError}</span>
+            </div>
+            {onRetrySync && (
+              <button
+                type="button"
+                onClick={onRetrySync}
+                className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#FFFDF9] hover:bg-[#FDF5EA] border-2 border-[#4A0D12] text-xs font-extrabold text-[#2B1215] shrink-0 cursor-pointer"
+              >
+                Tentar reconectar
+              </button>
+            )}
+          </div>
+        )}
 
         {globalError && (
           <div
