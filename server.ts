@@ -6,13 +6,16 @@ import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { WebSocket, WebSocketServer } from 'ws';
+import { GoogleGenAI, Type } from '@google/genai';
 import { isCloudinaryConfigured } from './server/cloudinary';
+import { initDictionary } from './server/dictionary';
 import { isServerFirebaseConfigured, serverDb } from './server/firebaseClient';
 import {
   UPLOADS_DIR,
   advanceParticipantQuiz,
   authorizeCorreioEdit,
   claimLocalBingo,
+  clearLocalBingoDraws,
   controlQuiz,
   createQuizQuestion,
   declareCorreioWinner,
@@ -20,8 +23,11 @@ import {
   deleteCorreioMessageByOwner,
   deletePhotoEntryByOwner,
   deleteQuizQuestion,
+  drawLocalBingoPhrase,
   editCorreioMessage,
   editPhotoEntry,
+  endAlphabetRoundNow,
+  getAdminAlphabetState,
   getAdminCorreioState,
   getAdminPhotosState,
   getAdminQuizState,
@@ -29,6 +35,7 @@ import {
   getLocalBingoParticipant,
   getLocalPublicGameState,
   getParticipantById,
+  getPublicAlphabetState,
   getPublicCorreioState,
   getPublicPhotosState,
   getPublicQuizState,
@@ -36,19 +43,29 @@ import {
   joinLocalParticipant,
   listLocalBingoParticipants,
   lookupLocalParticipantByCode,
+  nextAlphabetRound,
+  publishAlphabetRound,
+  registerAlphabetTimerHandler,
   rejectLocalBingoClaim,
   removeCorreioMessageByAdmin,
   removePhotoByAdmin,
+  resetAlphabetGame,
   resetLocalBingo,
+  reviewAlphabetRoundAction,
   setLocalAdminPin,
   setLocalBingoStatus,
+  startAlphabetRound,
   startLocalNewRound,
   startParticipantQuiz,
   store,
+  submitAlphabetAnswer,
   submitCorreioMessage,
   submitQuizAnswer,
   syncParticipantRecord,
   toggleLocalBingoCell,
+  undoLocalBingoDraw,
+  updateAlphabetRoundLetters,
+  updateAlphabetSettings,
   updateCorreioSettings,
   updatePhotoSettings,
   updateQuizQuestion,
@@ -268,6 +285,18 @@ function broadcastBingoUpdate(): void {
   }
 }
 
+function broadcastAlphabetUpdate(): void {
+  const connectedIds = getConnectedParticipantIds();
+  const adminAlphabet = getAdminAlphabetState(connectedIds);
+  for (const client of wsClients) {
+    sendJson(client.ws, {
+      type: 'alphabet:update',
+      data: getPublicAlphabetState(client.participantId, connectedIds),
+      ...(client.isAdmin ? { adminData: adminAlphabet } : {}),
+    });
+  }
+}
+
 /* ============================================================================
  * HEALTH & ADMIN AUTH ROUTES
  * ============================================================================ */
@@ -483,6 +512,45 @@ app.post('/api/admin/bingo/reset', requireAdmin, (_req, res) => {
   resetLocalBingo();
   broadcastBingoUpdate();
   res.json({ ok: true });
+});
+
+app.post('/api/admin/bingo/draw', requireAdmin, (_req, res) => {
+  try {
+    const result = drawLocalBingoPhrase();
+    broadcastBingoUpdate();
+    res.json({
+      ...result,
+      gameState: getLocalPublicGameState(),
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao sortear frase.' });
+  }
+});
+
+app.post('/api/admin/bingo/undo-draw', requireAdmin, (_req, res) => {
+  try {
+    const result = undoLocalBingoDraw();
+    broadcastBingoUpdate();
+    res.json({
+      ...result,
+      gameState: getLocalPublicGameState(),
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao desfazer sorteio.' });
+  }
+});
+
+app.post('/api/admin/bingo/clear-draws', requireAdmin, (_req, res) => {
+  try {
+    const result = clearLocalBingoDraws();
+    broadcastBingoUpdate();
+    res.json({
+      ...result,
+      gameState: getLocalPublicGameState(),
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao limpar sorteio.' });
+  }
 });
 
 /* ============================================================================
@@ -981,6 +1049,272 @@ app.get('/api/admin/correio/export', requireAdmin, (_req, res) => {
 });
 
 /* ============================================================================
+ * CORRIDA DO ALFABETO ROUTES
+ * ============================================================================ */
+
+app.get('/api/alphabet/state', (req, res) => {
+  const participantId = typeof req.query.participantId === 'string' ? req.query.participantId : null;
+  res.json(getPublicAlphabetState(participantId, getConnectedParticipantIds()));
+});
+
+app.post('/api/alphabet/answer', async (req, res) => {
+  try {
+    const participantId = typeof req.body?.participantId === 'string' ? req.body.participantId : '';
+    const letter = typeof req.body?.letter === 'string' ? req.body.letter : '';
+    const word = typeof req.body?.word === 'string' ? req.body.word : '';
+    const forceUnverified = Boolean(req.body?.forceUnverified);
+
+    const outcome = await submitAlphabetAnswer({
+      participantId,
+      letter,
+      word,
+      forceUnverified,
+    });
+
+    const connectedIds = getConnectedParticipantIds();
+    if (outcome.status === 'strict_rejected') {
+      res.status(422).json({
+        error: `A palavra "${outcome.cleanedWord}" não foi encontrada no dicionário e o Modo estrito está ativado.`,
+        dictionaryStatus: outcome.dictionaryStatus,
+        strictRejected: true,
+        state: getPublicAlphabetState(participantId, connectedIds),
+      });
+      return;
+    }
+
+    if (outcome.status === 'needs_confirmation') {
+      res.status(200).json({
+        needsUnverifiedConfirmation: true,
+        dictionaryStatus: outcome.dictionaryStatus,
+        cleanedWord: outcome.cleanedWord,
+        state: getPublicAlphabetState(participantId, connectedIds),
+      });
+      return;
+    }
+
+    broadcastAlphabetUpdate();
+    res.status(outcome.status === 'already_answered' ? 200 : 201).json({
+      saved: true,
+      alreadyAnswered: outcome.status === 'already_answered',
+      autoClosed: outcome.autoClosed,
+      answer: {
+        id: outcome.answer.id,
+        letter: outcome.answer.letter,
+        word: outcome.answer.word,
+        dictionaryStatus: outcome.answer.dictionaryStatus,
+        submittedAtMs: outcome.answer.submittedAtMs,
+      },
+      state: getPublicAlphabetState(participantId, connectedIds),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Erro ao enviar resposta.';
+    const code = msg.includes('Identifique-se')
+      ? 401
+      : msg.includes('andamento') || msg.includes('acabou')
+        ? 409
+        : 400;
+    res.status(code).json({ error: msg });
+  }
+});
+
+app.get('/api/admin/alphabet/state', requireAdmin, (_req, res) => {
+  res.json(getAdminAlphabetState(getConnectedParticipantIds()));
+});
+
+app.put('/api/admin/alphabet/settings', requireAdmin, (req, res) => {
+  try {
+    updateAlphabetSettings({
+      strictMode: typeof req.body?.strictMode === 'boolean' ? req.body.strictMode : undefined,
+      durationMinutes:
+        req.body?.durationMinutes !== undefined ? Number(req.body.durationMinutes) : undefined,
+    });
+    broadcastAlphabetUpdate();
+    res.json({ adminState: getAdminAlphabetState(getConnectedParticipantIds()) });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro nas configurações.' });
+  }
+});
+
+function handleAdminAlphabetLetters(req: Request, res: Response) {
+  try {
+    updateAlphabetRoundLetters({
+      reroll: Boolean(req.body?.reroll),
+      letters: Array.isArray(req.body?.letters)
+        ? req.body.letters.map((x: unknown) => String(x || ''))
+        : undefined,
+      durationMinutes:
+        req.body?.durationMinutes !== undefined ? Number(req.body.durationMinutes) : undefined,
+    });
+    broadcastAlphabetUpdate();
+    res.json({ adminState: getAdminAlphabetState(getConnectedParticipantIds()) });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao atualizar letras.' });
+  }
+}
+
+app.post('/api/admin/alphabet/letters', requireAdmin, handleAdminAlphabetLetters);
+app.put('/api/admin/alphabet/letters', requireAdmin, handleAdminAlphabetLetters);
+
+app.post('/api/admin/alphabet/start', requireAdmin, (req, res) => {
+  try {
+    const durationMinutes =
+      req.body?.durationMinutes !== undefined ? Number(req.body.durationMinutes) : undefined;
+    startAlphabetRound(durationMinutes);
+    broadcastAlphabetUpdate();
+    res.json({ adminState: getAdminAlphabetState(getConnectedParticipantIds()) });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao iniciar rodada.' });
+  }
+});
+
+app.post('/api/admin/alphabet/end', requireAdmin, (_req, res) => {
+  try {
+    endAlphabetRoundNow();
+    broadcastAlphabetUpdate();
+    res.json({ adminState: getAdminAlphabetState(getConnectedParticipantIds()) });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao encerrar rodada.' });
+  }
+});
+
+app.post('/api/admin/alphabet/review', requireAdmin, (req, res) => {
+  try {
+    const action = req.body?.action;
+    if (!['approve', 'invalidate', 'restore', 'merge', 'unmerge'].includes(action)) {
+      res.status(400).json({ error: 'Ação de revisão inválida.' });
+      return;
+    }
+    reviewAlphabetRoundAction({
+      action,
+      answerId: typeof req.body?.answerId === 'string' ? req.body.answerId : undefined,
+      letter: typeof req.body?.letter === 'string' ? req.body.letter : undefined,
+      groupKey: typeof req.body?.groupKey === 'string' ? req.body.groupKey : undefined,
+      sourceKey: typeof req.body?.sourceKey === 'string' ? req.body.sourceKey : undefined,
+      targetKey: typeof req.body?.targetKey === 'string' ? req.body.targetKey : undefined,
+    });
+    broadcastAlphabetUpdate();
+    res.json({ adminState: getAdminAlphabetState(getConnectedParticipantIds()) });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao revisar respostas.' });
+  }
+});
+
+app.post('/api/admin/alphabet/publish', requireAdmin, (_req, res) => {
+  try {
+    publishAlphabetRound();
+    broadcastAlphabetUpdate();
+    res.json({ adminState: getAdminAlphabetState(getConnectedParticipantIds()) });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao publicar resultado.' });
+  }
+});
+
+app.post('/api/admin/alphabet/next-round', requireAdmin, (_req, res) => {
+  try {
+    nextAlphabetRound();
+    broadcastAlphabetUpdate();
+    res.json({ adminState: getAdminAlphabetState(getConnectedParticipantIds()) });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao preparar próxima rodada.' });
+  }
+});
+
+app.post('/api/admin/alphabet/reset', requireAdmin, (_req, res) => {
+  try {
+    resetAlphabetGame();
+    broadcastAlphabetUpdate();
+    res.json({ adminState: getAdminAlphabetState(getConnectedParticipantIds()) });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao zerar jogo.' });
+  }
+});
+
+app.post('/api/admin/alphabet/ai-suggest', requireAdmin, async (_req, res) => {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    res.status(503).json({
+      error: 'Chave GEMINI_API_KEY não configurada no servidor para sugestões com IA.',
+    });
+    return;
+  }
+
+  const adminState = getAdminAlphabetState(getConnectedParticipantIds());
+  const candidates: Array<{ letter: string; word: string }> = [];
+  for (const letterSummary of adminState.reviewByLetter) {
+    for (const group of letterSummary.groups) {
+      for (const item of group.answers) {
+        if (!item.invalidatedByAdmin) {
+          candidates.push({ letter: letterSummary.letter, word: item.word });
+        }
+      }
+    }
+  }
+
+  const uniqueCandidates = Array.from(
+    new Map(candidates.map((c) => [`${c.letter}:${c.word.toLowerCase()}`, c])).values(),
+  );
+  if (uniqueCandidates.length === 0) {
+    res.json({ suggestions: [] });
+    return;
+  }
+
+  try {
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents:
+        'Avalie a lista de palavras em português enviadas na brincadeira Corrida do Alfabeto (tema: "item de casa" — objetos, utensílios, móveis, eletrodomésticos, produtos domésticos, marcas comuns de cozinha/limpeza como tupperware, airfryer ou bombril). ' +
+        'Para cada item, informe se ele PODE ser considerado um item de casa (isHouseholdItem: true/false) e dê uma justificativa bem curta em português (máximo 10 palavras).\n\n' +
+        JSON.stringify(uniqueCandidates),
+      config: {
+        systemInstruction:
+          'Você é um assistente de revisão para um jogo de festa chamado Corrida do Alfabeto (tema: itens de casa). Seja justo com marcas domésticas populares e objetos reais de casa, e marque como false apenas o que claramente não pertence a uma casa (ex: animais selvagens, verbos, países, nomes próprios, palavras sem sentido).',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              letter: { type: Type.STRING },
+              word: { type: Type.STRING },
+              isHouseholdItem: { type: Type.BOOLEAN },
+              reason: { type: Type.STRING },
+            },
+          },
+        },
+      },
+    });
+
+    const parsed = JSON.parse((response.text ?? '[]').trim()) as Array<{
+      letter?: string;
+      word?: string;
+      isHouseholdItem?: boolean;
+      reason?: string;
+    }>;
+
+    const suggestions = Array.isArray(parsed)
+      ? parsed.map((item) => ({
+          letter: String(item.letter || ''),
+          word: String(item.word || ''),
+          isHouseholdItem: Boolean(item.isHouseholdItem),
+          reason: String(item.reason || ''),
+        }))
+      : [];
+
+    res.json({ suggestions });
+  } catch (err) {
+    console.error('Gemini Alphabet suggestion error:', err);
+    res.status(502).json({
+      error: 'Não foi possível consultar a IA agora. Você pode continuar revisando manualmente.',
+    });
+  }
+});
+
+/* ============================================================================
  * HTTP + WEBSOCKET SERVER BOOTSTRAP
  * ============================================================================ */
 
@@ -1009,6 +1343,7 @@ server.on('upgrade', (req, socket, head) => {
       quiz: getPublicQuizState(participantId, connectedIds),
       photos: getPublicPhotosState(participantId),
       correio: getPublicCorreioState(participantId),
+      alphabet: getPublicAlphabetState(participantId, connectedIds),
       bingo: {
         gameState: getLocalPublicGameState(),
         participant: participantId ? getLocalBingoParticipant(participantId) : null,
@@ -1018,12 +1353,14 @@ server.on('upgrade', (req, socket, head) => {
             adminQuiz: getAdminQuizState(connectedIds),
             adminPhotos: getAdminPhotosState(),
             adminCorreio: getAdminCorreioState(),
+            adminAlphabet: getAdminAlphabetState(connectedIds),
             adminBingoParticipants: listLocalBingoParticipants(),
           }
         : {}),
     });
 
     broadcastQuizUpdate();
+    broadcastAlphabetUpdate();
 
     ws.on('message', (raw) => {
       try {
@@ -1044,6 +1381,7 @@ server.on('upgrade', (req, socket, head) => {
             quiz: getPublicQuizState(meta.participantId, nextConnected),
             photos: getPublicPhotosState(meta.participantId),
             correio: getPublicCorreioState(meta.participantId),
+            alphabet: getPublicAlphabetState(meta.participantId, nextConnected),
             bingo: {
               gameState: getLocalPublicGameState(),
               participant: meta.participantId ? getLocalBingoParticipant(meta.participantId) : null,
@@ -1053,11 +1391,13 @@ server.on('upgrade', (req, socket, head) => {
                   adminQuiz: getAdminQuizState(nextConnected),
                   adminPhotos: getAdminPhotosState(),
                   adminCorreio: getAdminCorreioState(),
+                  adminAlphabet: getAdminAlphabetState(nextConnected),
                   adminBingoParticipants: listLocalBingoParticipants(),
                 }
               : {}),
           });
           broadcastQuizUpdate();
+          broadcastAlphabetUpdate();
         }
       } catch {
         // Ignore malformed WS packets
@@ -1067,6 +1407,7 @@ server.on('upgrade', (req, socket, head) => {
     ws.on('close', () => {
       wsClients.delete(meta);
       broadcastQuizUpdate();
+      broadcastAlphabetUpdate();
     });
   });
 });
@@ -1091,6 +1432,14 @@ async function startServer() {
       }
     });
   }
+
+  await initDictionary().catch((err) => {
+    console.warn('Initial dictionary preload skipped:', err);
+  });
+
+  registerAlphabetTimerHandler(() => {
+    broadcastAlphabetUpdate();
+  });
 
   await hydratePhotosFromFirestore().catch((err) => {
     console.warn('Initial Firestore photo hydration skipped:', err);

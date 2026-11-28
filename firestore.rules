@@ -20,11 +20,16 @@ service cloud.firestore {
 
     function isValidGameState(data) {
       return data.keys().hasAll(['roundNumber', 'status', 'updatedAt'])
-        && data.keys().hasOnly(['roundNumber', 'status', 'updatedAt'])
+        && data.keys().hasOnly(['roundNumber', 'status', 'updatedAt', 'drawnPhrases'])
         && data.roundNumber is int
         && data.roundNumber >= 1
         && data.roundNumber <= 1000
         && data.status in ['active', 'closed']
+        && (!('drawnPhrases' in data) || (
+          data.drawnPhrases is list
+          && data.drawnPhrases.size() <= 40
+          && (data.drawnPhrases.size() == 0 || (data.drawnPhrases[0] is string && data.drawnPhrases[0].size() <= 200))
+        ))
         && data.updatedAt == request.time;
     }
 
@@ -37,7 +42,7 @@ service cloud.firestore {
         && line.label.size() >= 2
         && line.label.size() <= 40
         && line.indices is list
-        && line.indices.size() == 5
+        && line.indices.size() == 3
         && line.indices[0] is int
       );
     }
@@ -58,9 +63,9 @@ service cloud.firestore {
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 40
         && data.nameNormalized is string && data.nameNormalized.size() >= 2 && data.nameNormalized.size() <= 40
         && data.recoveryCode is string && data.recoveryCode.size() >= 6 && data.recoveryCode.size() <= 16
-        && data.card is list && data.card.size() == 25 && data.card[0] is string
+        && data.card is list && data.card.size() == 9 && data.card[0] is string
         && data.cardSignature is string && data.cardSignature.size() >= 10 && data.cardSignature.size() <= 2500
-        && data.marked is list && data.marked.size() >= 1 && data.marked.size() <= 25 && data.marked[0] is int
+        && data.marked is list && data.marked.size() >= 1 && data.marked.size() <= 9 && data.marked[0] is int
         && data.claimStatus in ['none', 'pending', 'validated', 'rejected']
         && (!('winningLine' in data) || isValidWinningLine(data.winningLine))
         && (!('claimAt' in data) || data.claimAt == null || data.claimAt is timestamp)
@@ -82,9 +87,9 @@ service cloud.firestore {
         && isValidId(data.participantId)
         && data.participantName is string && data.participantName.size() >= 2 && data.participantName.size() <= 40
         && data.winningLineLabel is string && data.winningLineLabel.size() >= 2 && data.winningLineLabel.size() <= 40
-        && data.winningLineIndices is list && data.winningLineIndices.size() == 5 && data.winningLineIndices[0] is int
-        && data.card is list && data.card.size() == 25 && data.card[0] is string
-        && data.marked is list && data.marked.size() >= 5 && data.marked.size() <= 25 && data.marked[0] is int
+        && data.winningLineIndices is list && data.winningLineIndices.size() == 3 && data.winningLineIndices[0] is int
+        && data.card is list && data.card.size() == 9 && data.card[0] is string
+        && data.marked is list && data.marked.size() >= 3 && data.marked.size() <= 9 && data.marked[0] is int
         && data.validatedAt == request.time;
     }
 

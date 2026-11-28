@@ -9,10 +9,12 @@ import {
   QrCode,
   ShieldCheck,
   Trophy,
+  Type,
 } from 'lucide-react';
 import { MARKABLE_CELLS_COUNT, type Participant, type PublicGameState } from '../shared/bingo';
 import type {
   GameModuleId,
+  PublicAlphabetState,
   PublicCorreioState,
   PublicPhotosState,
   PublicQuizState,
@@ -25,6 +27,7 @@ interface GamesHubProps {
   quizState: PublicQuizState;
   photosState: PublicPhotosState;
   correioState: PublicCorreioState;
+  alphabetState: PublicAlphabetState;
   onSelectGame: (game: GameModuleId) => void;
   onOpenAdmin: () => void;
   onOpenQr: () => void;
@@ -37,6 +40,7 @@ export const GamesHub: React.FC<GamesHubProps> = ({
   quizState,
   photosState,
   correioState,
+  alphabetState,
   onSelectGame,
   onOpenAdmin,
   onOpenQr,
@@ -60,6 +64,24 @@ export const GamesHub: React.FC<GamesHubProps> = ({
     : correioState.myMessage
       ? `Mensagem enviada · ${correioState.totalMessagesCount} no mural`
       : `Ainda não enviou · ${correioState.totalMessagesCount} no mural`;
+
+  const alphabetBadgeText =
+    alphabetState.status === 'running'
+      ? `Rodada ${alphabetState.roundNumber} · Ao vivo`
+      : alphabetState.status === 'closed'
+        ? `Rodada ${alphabetState.roundNumber} · Encerrada`
+        : alphabetState.status === 'published'
+          ? `Rodada ${alphabetState.roundNumber} · Resultado publicado`
+          : `Rodada ${alphabetState.roundNumber} · Aguardando`;
+
+  const alphabetStatusText =
+    alphabetState.status === 'running'
+      ? `${alphabetState.myAnswers.length} de ${alphabetState.letters.length} letras enviadas`
+      : alphabetState.status === 'closed'
+        ? 'Rodada encerrada · Aguardando resultado'
+        : alphabetState.status === 'published'
+          ? 'Resultado liberado · Confira sua pontuação e o pódio'
+          : 'Aguardando o organizador iniciar a rodada';
 
   return (
     <div className="min-h-[100dvh] flex flex-col pb-12">
@@ -115,7 +137,7 @@ export const GamesHub: React.FC<GamesHubProps> = ({
           </button>
         </section>
 
-        {/* 4 Games Grid */}
+        {/* 5 Games Grid */}
         <section aria-label="Jogos disponíveis" className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
           {/* 1. Bingo da Alyne */}
           <button
@@ -137,7 +159,7 @@ export const GamesHub: React.FC<GamesHubProps> = ({
                 Bingo da Alyne
               </h2>
               <p className="mt-1.5 text-sm text-[#6E474B] leading-relaxed">
-                Cartela 5×5 interativa com histórias e manias clássicas da aniversariante. Complete uma linha e grite Bingo!
+                Cartela 3×3 interativa com histórias e manias clássicas da aniversariante. Complete uma linha e grite Bingo!
               </p>
             </div>
 
@@ -256,13 +278,48 @@ export const GamesHub: React.FC<GamesHubProps> = ({
               </span>
             </div>
           </button>
+          {/* 5. Corrida do Alfabeto */}
+          <button
+            type="button"
+            onClick={() => onSelectGame('alphabet')}
+            className="retro-btn group md:col-span-2 text-left bg-[#FFFDF9] hover:bg-[#FFF9F2] border-2 border-[#4A0D12] rounded-3xl p-5 sm:p-6 retro-shadow-md flex flex-col justify-between gap-5 cursor-pointer"
+          >
+            <div>
+              <div className="flex items-start justify-between gap-3">
+                <div className="w-12 h-12 rounded-2xl bg-[#D62828] text-white border-2 border-[#4A0D12] flex items-center justify-center shrink-0">
+                  <Type className="w-6 h-6" />
+                </div>
+                <span className="text-xs font-bold text-[#D62828] tabular-nums">
+                  {alphabetBadgeText}
+                </span>
+              </div>
+
+              <h2 className="mt-4 font-display text-2xl font-extrabold text-[#2B1215] group-hover:text-[#D62828] transition-colors">
+                Corrida do Alfabeto 🏠
+              </h2>
+              <p className="mt-1.5 text-sm text-[#6E474B] leading-relaxed">
+                Adedonha ao vivo com tema <strong className="text-[#2B1215]">itens de casa</strong>! Todos recebem as mesmas 5 letras — responda rápido e seja criativo para ganhar bônus de velocidade e raridade.
+              </p>
+            </div>
+
+            <div className="pt-3 border-t border-[#E4A59F]/60 flex items-center justify-between gap-2 text-sm">
+              <span className="font-semibold text-[#6E474B] tabular-nums truncate">
+                {alphabetStatusText}
+              </span>
+              <span className="inline-flex items-center gap-1 font-display font-extrabold text-[#D62828] shrink-0">
+                <span>{alphabetState.status === 'running' ? 'Jogar agora' : 'Entrar'}</span>
+                <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
+              </span>
+            </div>
+          </button>
         </section>
 
         {/* Quick Podium Summary if any winners exist */}
         {(bingoState.winners.length > 0 ||
           quizState.status === 'closed' ||
           photosState.winnerDeclaration ||
-          correioState.winnerDeclaration) && (
+          correioState.winnerDeclaration ||
+          alphabetState.publishedRoundsCount > 0) && (
           <section className="bg-[#FFE3EA]/65 border-2 border-[#4A0D12] rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 text-sm font-bold text-[#2B1215]">
               <Trophy className="w-5 h-5 text-[#D62828] shrink-0" />

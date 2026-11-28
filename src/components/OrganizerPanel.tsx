@@ -5,7 +5,10 @@ import {
   Award,
   Camera,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
+  Dices,
   Download,
   Eye,
   HelpCircle,
@@ -16,7 +19,10 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Trash2,
   Trophy,
+  Type,
+  Undo2,
   Users,
   X,
   XCircle,
@@ -28,16 +34,27 @@ import {
   setGameStatusInFirestore,
   startNewRoundInFirestore,
   subscribeAdminParticipants,
+  syncDrawnPhrasesToFirestore,
   validateWinnerInFirestore,
 } from '../services/bingoFirestore';
 import { adminBingoActionLocalApi } from '../services/gamesApi';
 import {
+  BINGO_PHRASES,
+  FREE_CELL_TEXT,
   MARKABLE_CELLS_COUNT,
   findWinningLines,
+  getRemainingBingoPhrases,
   type Participant,
   type PublicGameState,
 } from '../shared/bingo';
-import type { AdminCorreioState, AdminPhotosState, AdminQuizState } from '../shared/games';
+import type {
+  AdminAlphabetState,
+  AdminCorreioState,
+  AdminPhotosState,
+  AdminQuizState,
+} from '../shared/games';
+import { playBingoFanfare } from '../utils/sound';
+import { AlphabetAdminSection } from './AlphabetAdminSection';
 import { BingoCardGrid } from './BingoCardGrid';
 import { CorreioAdminSection } from './CorreioAdminSection';
 import { PhotosAdminSection } from './PhotosAdminSection';
@@ -47,12 +64,16 @@ import { RetroBrandMark } from './RetroBrandMark';
 interface OrganizerPanelProps {
   gameState: PublicGameState;
   localBingoParticipants?: Participant[];
+  onLocalBingoGameStateUpdate?: (next: PublicGameState) => void;
   adminQuizState: AdminQuizState | null;
   onAdminQuizUpdate: (next: AdminQuizState) => void;
   adminPhotosState: AdminPhotosState | null;
   onAdminPhotosUpdate: (next: AdminPhotosState) => void;
   adminCorreioState: AdminCorreioState | null;
   onAdminCorreioUpdate: (next: AdminCorreioState) => void;
+  adminAlphabetState: AdminAlphabetState | null;
+  onAdminAlphabetUpdate: (next: AdminAlphabetState) => void;
+  clockOffsetMs: number;
   adminToken: string | null;
   onAdminTokenChange: (token: string | null) => void;
   onBackToGame: () => void;
@@ -65,17 +86,22 @@ type AdminTab =
   | 'quiz'
   | 'photos'
   | 'correio'
+  | 'alphabet'
   | 'qrcode';
 
 export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
   gameState,
   localBingoParticipants = [],
+  onLocalBingoGameStateUpdate,
   adminQuizState,
   onAdminQuizUpdate,
   adminPhotosState,
   onAdminPhotosUpdate,
   adminCorreioState,
   onAdminCorreioUpdate,
+  adminAlphabetState,
+  onAdminAlphabetUpdate,
+  clockOffsetMs,
   adminToken,
   onAdminTokenChange,
   onBackToGame,
@@ -96,6 +122,11 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
   const [actionBusy, setActionBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [confirmResetAll, setConfirmResetAll] = useState(false);
+
+  const [drawTab, setDrawTab] = useState<'drawn' | 'remaining'>('drawn');
+  const [drawListOpen, setDrawListOpen] = useState(true);
+  const [drawSearchQuery, setDrawSearchQuery] = useState('');
+  const [confirmClearDraws, setConfirmClearDraws] = useState(false);
 
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
@@ -208,7 +239,10 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
     }
   }
 
-  async function verifySessionAndRun(fn: () => Promise<void>, successMsg: string) {
+  async function verifySessionAndRun(
+    fn: () => Promise<string | void>,
+    fallbackSuccessMsg: string,
+  ) {
     if (!adminToken) return;
     setActionBusy(true);
     setFeedback(null);
@@ -220,8 +254,8 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
         onAdminTokenChange(null);
         return;
       }
-      await fn();
-      setFeedback(successMsg);
+      const customMsg = await fn();
+      setFeedback(typeof customMsg === 'string' && customMsg ? customMsg : fallbackSuccessMsg);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       setFeedback(msg || 'Não foi possível concluir a ação.');
@@ -229,6 +263,21 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
       setActionBusy(false);
     }
   }
+
+  const drawnPhrases = gameState.drawnPhrases ?? [];
+  const drawnPhrasesSet = new Set(drawnPhrases);
+  const remainingPhrases = getRemainingBingoPhrases(drawnPhrases);
+  const latestDrawnPhrase = drawnPhrases.length > 0 ? drawnPhrases[drawnPhrases.length - 1] : null;
+  const normalizedDrawSearch = drawSearchQuery.trim().toLowerCase();
+  const drawnHistoryItems = drawnPhrases
+    .map((phrase, idx) => ({ phrase, order: idx + 1 }))
+    .reverse()
+    .filter((item) =>
+      normalizedDrawSearch ? item.phrase.toLowerCase().includes(normalizedDrawSearch) : true,
+    );
+  const filteredRemainingPhrases = remainingPhrases.filter((phrase) =>
+    normalizedDrawSearch ? phrase.toLowerCase().includes(normalizedDrawSearch) : true,
+  );
 
   const pendingClaims = participants.filter((p) => p.claimStatus === 'pending');
   const filteredParticipants = participants.filter((p) => {
@@ -432,7 +481,7 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
         <div
           role="tablist"
           aria-label="Seções do painel"
-          className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 p-1.5 bg-[#F6E7D3] border-2 border-[#4A0D12] rounded-2xl"
+          className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 p-1.5 bg-[#F6E7D3] border-2 border-[#4A0D12] rounded-2xl"
         >
           <button
             type="button"
@@ -497,6 +546,21 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
           <button
             type="button"
             role="tab"
+            aria-selected={tab === 'alphabet'}
+            onClick={() => setTab('alphabet')}
+            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              tab === 'alphabet'
+                ? 'bg-[#D62828] text-white'
+                : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
+            }`}
+          >
+            <Type className="w-4 h-4 shrink-0" />
+            <span>Alfabeto</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
             aria-selected={tab === 'participants'}
             onClick={() => setTab('participants')}
             className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
@@ -555,103 +619,388 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
 
         {tab === 'claims' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            <div className="lg:col-span-8 space-y-4">
-              <h2 className="font-display text-xl font-extrabold text-[#2B1215]">
-                Solicitações de Bingo
-              </h2>
-
-              {pendingClaims.length === 0 ? (
-                <div className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl p-6 text-center">
-                  <p className="font-bold text-[#2B1215]">
-                    Nenhuma solicitação de Bingo aguardando conferência no momento.
-                  </p>
-                  <p className="mt-1 text-sm text-[#6E474B]">
-                    Quando um convidado tocar em “GRITEI BINGO! 🏆”, a cartela dele aparecerá aqui automaticamente.
-                  </p>
+            <div className="lg:col-span-8 space-y-6">
+              {/* Sorteio do Bingo */}
+              <section className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-3xl p-4 sm:p-6 retro-shadow-md space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-10 h-10 rounded-xl bg-[#D62828] text-white border-2 border-[#4A0D12] flex items-center justify-center shrink-0">
+                      <Dices className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h2 className="font-display text-xl font-extrabold text-[#2B1215]">
+                        Sorteio do Bingo
+                      </h2>
+                      <p className="text-xs sm:text-sm font-semibold text-[#6E474B] tabular-nums">
+                        {drawnPhrases.length} de {BINGO_PHRASES.length} sorteadas ·{' '}
+                        {remainingPhrases.length} restantes
+                      </p>
+                    </div>
+                  </div>
                 </div>
-              ) : (
-                pendingClaims.map((claim) => {
-                  const lines = findWinningLines(claim.marked);
-                  const activeLine = claim.winningLine || lines[0] || null;
-                  return (
-                    <div
-                      key={claim.id}
-                      className="bg-[#FFFDF9] border-2 border-[#D62828] rounded-3xl p-5 retro-shadow-md space-y-4"
+
+                {latestDrawnPhrase ? (
+                  <div className="bg-[#FFE3EA]/70 border-2 border-[#D62828] rounded-2xl p-4 sm:p-5 space-y-1.5">
+                    <p className="text-xs font-extrabold uppercase tracking-wider text-[#D62828] tabular-nums">
+                      Frase sorteada #{drawnPhrases.length}
+                    </p>
+                    <p className="font-display text-lg sm:text-2xl font-extrabold text-[#2B1215] leading-snug">
+                      {latestDrawnPhrase}
+                    </p>
+                    {remainingPhrases.length === 0 && (
+                      <p className="text-xs font-bold text-[#6E474B] pt-1">
+                        Todas as 40 frases já foram sorteadas nesta rodada!
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="bg-[#FDF5EA] border-2 border-dashed border-[#E4A59F] rounded-2xl p-4 sm:p-5 text-sm text-[#6E474B]">
+                    Nenhuma frase sorteada nesta rodada ainda. Toque em{' '}
+                    <strong className="text-[#2B1215]">Sortear próxima frase</strong> para começar o
+                    sorteio da rodada {gameState.roundNumber}.
+                  </div>
+                )}
+
+                {gameState.status === 'closed' && (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-[#F6E7D3] border border-[#4A0D12] text-xs font-bold text-[#2B1215]">
+                    A rodada atual está encerrada. Reabra a rodada ao lado para continuar sorteando.
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row flex-wrap gap-2.5">
+                  <button
+                    type="button"
+                    disabled={
+                      actionBusy || remainingPhrases.length === 0 || gameState.status === 'closed'
+                    }
+                    onClick={() =>
+                      verifySessionAndRun(async () => {
+                        const res = await adminBingoActionLocalApi(adminToken, 'draw');
+                        if (res.gameState) {
+                          onLocalBingoGameStateUpdate?.(res.gameState);
+                        }
+                        if (isFirebaseConfigured && res.drawnPhrases) {
+                          await syncDrawnPhrasesToFirestore(res.drawnPhrases);
+                        }
+                        playBingoFanfare();
+                        setConfirmClearDraws(false);
+                        const order = res.drawnPhrases?.length ?? drawnPhrases.length + 1;
+                        return `Frase #${order} sorteada: "${res.drawnPhrase ?? ''}"`;
+                      }, 'Nova frase sorteada!')
+                    }
+                    className="retro-btn flex-1 min-h-[50px] px-5 py-3 rounded-xl bg-[#D62828] hover:bg-[#B91C1C] disabled:opacity-50 disabled:cursor-not-allowed text-white font-display font-extrabold text-sm sm:text-base border-2 border-[#4A0D12] retro-shadow-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Dices className="w-5 h-5 shrink-0" />
+                    <span>
+                      {remainingPhrases.length === 0
+                        ? 'Todas as frases sorteadas'
+                        : 'Sortear próxima frase'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={actionBusy || drawnPhrases.length === 0}
+                    onClick={() =>
+                      verifySessionAndRun(async () => {
+                        const res = await adminBingoActionLocalApi(adminToken, 'undo-draw');
+                        if (res.gameState) {
+                          onLocalBingoGameStateUpdate?.(res.gameState);
+                        }
+                        if (isFirebaseConfigured && res.drawnPhrases) {
+                          await syncDrawnPhrasesToFirestore(res.drawnPhrases);
+                        }
+                        setConfirmClearDraws(false);
+                        return res.removedPhrase
+                          ? `Última frase desfeita: "${res.removedPhrase}"`
+                          : 'Último sorteio desfeito.';
+                      }, 'Último sorteio desfeito.')
+                    }
+                    className="min-h-[50px] px-4 py-3 rounded-xl bg-[#FDF5EA] hover:bg-[#FFE3EA] disabled:opacity-50 disabled:cursor-not-allowed border-2 border-[#4A0D12] font-bold text-xs sm:text-sm text-[#2B1215] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Undo2 className="w-4 h-4 text-[#D62828]" />
+                    <span>Desfazer última</span>
+                  </button>
+
+                  {!confirmClearDraws ? (
+                    <button
+                      type="button"
+                      disabled={actionBusy || drawnPhrases.length === 0}
+                      onClick={() => setConfirmClearDraws(true)}
+                      className="min-h-[50px] px-4 py-3 rounded-xl bg-[#FFFDF9] hover:bg-[#FFE3EA] disabled:opacity-50 disabled:cursor-not-allowed border-2 border-[#4A0D12] font-bold text-xs sm:text-sm text-[#D62828] inline-flex items-center justify-center gap-1.5 cursor-pointer"
                     >
-                      <div>
-                        <h3 className="font-display text-2xl font-extrabold text-[#2B1215]">
-                          {claim.name}
-                        </h3>
-                        <p className="text-sm font-semibold text-[#6E474B] tabular-nums">
-                          Código {claim.recoveryCode} · {activeLine?.label ?? 'Linha completa'} ·{' '}
-                          {claim.markedCount} de {MARKABLE_CELLS_COUNT} casas
-                        </p>
+                      <Trash2 className="w-4 h-4" />
+                      <span>Limpar sorteio</span>
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-2 bg-[#FFE3EA] border-2 border-[#D62828] rounded-xl px-3 py-1.5">
+                      <span className="text-xs font-bold text-[#2B1215]">Limpar tudo?</span>
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={() => {
+                          setConfirmClearDraws(false);
+                          verifySessionAndRun(async () => {
+                            const res = await adminBingoActionLocalApi(adminToken, 'clear-draws');
+                            if (res.gameState) {
+                              onLocalBingoGameStateUpdate?.(res.gameState);
+                            }
+                            if (isFirebaseConfigured) {
+                              await syncDrawnPhrasesToFirestore([]);
+                            }
+                            return 'Lista de frases sorteadas limpa.';
+                          }, 'Sorteio limpo.');
+                        }}
+                        className="min-h-[36px] px-3 rounded-lg bg-[#D62828] text-white text-xs font-bold cursor-pointer"
+                      >
+                        Sim
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearDraws(false)}
+                        className="min-h-[36px] px-2.5 rounded-lg bg-[#FFFDF9] border border-[#4A0D12] text-xs font-bold cursor-pointer"
+                      >
+                        Não
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-2 border-t border-[#E4A59F]/60 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex rounded-xl bg-[#F6E7D3] border border-[#4A0D12] p-1 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDrawTab('drawn');
+                          setDrawListOpen(true);
+                        }}
+                        className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+                          drawTab === 'drawn'
+                            ? 'bg-[#D62828] text-white'
+                            : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
+                        }`}
+                      >
+                        Já sorteadas ({drawnPhrases.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDrawTab('remaining');
+                          setDrawListOpen(true);
+                        }}
+                        className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+                          drawTab === 'remaining'
+                            ? 'bg-[#D62828] text-white'
+                            : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
+                        }`}
+                      >
+                        Faltam sortear ({remainingPhrases.length})
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setDrawListOpen((prev) => !prev)}
+                      className="min-h-[36px] px-2.5 text-xs font-bold text-[#6E474B] hover:text-[#2B1215] inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>{drawListOpen ? 'Ocultar lista' : 'Mostrar lista'}</span>
+                      {drawListOpen ? (
+                        <ChevronUp className="w-4 h-4" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+
+                  {drawListOpen && (
+                    <div className="space-y-2.5">
+                      <div className="relative">
+                        <Search className="w-4 h-4 text-[#6E474B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={drawSearchQuery}
+                          onChange={(e) => setDrawSearchQuery(e.target.value)}
+                          placeholder={
+                            drawTab === 'drawn'
+                              ? 'Filtrar frases já sorteadas...'
+                              : 'Procurar nas frases restantes...'
+                          }
+                          className="w-full min-h-[40px] pl-9 pr-3 py-1.5 rounded-xl bg-[#FDF5EA] border border-[#E4A59F] focus:border-[#D62828] focus:outline-none text-xs sm:text-sm font-medium"
+                        />
                       </div>
 
-                      <BingoCardGrid
-                        cells={claim.card}
-                        marked={claim.marked}
-                        highlightedIndices={activeLine?.indices}
-                        interactive={false}
-                        compactPreview
-                      />
-
-                      {activeLine && (
-                        <div className="bg-[#FDF5EA] border border-[#E4A59F] rounded-xl p-3 text-xs sm:text-sm text-[#2B1215]">
-                          <p className="font-bold mb-1">Frases marcadas na sequência:</p>
-                          <ul className="list-disc pl-5 space-y-0.5">
-                            {activeLine.indices.map((idx) => (
-                              <li key={idx}>{claim.card[idx]}</li>
+                      {drawTab === 'drawn' ? (
+                        drawnHistoryItems.length === 0 ? (
+                          <p className="text-xs sm:text-sm text-[#6E474B] py-2">
+                            {drawnPhrases.length === 0
+                              ? 'Nenhuma frase foi sorteada ainda.'
+                              : 'Nenhuma frase sorteada corresponde à busca.'}
+                          </p>
+                        ) : (
+                          <ul className="max-h-56 overflow-y-auto divide-y divide-[#E4A59F]/50 rounded-xl border border-[#E4A59F]/80 bg-[#FDF5EA]/60">
+                            {drawnHistoryItems.map((item) => (
+                              <li
+                                key={item.phrase}
+                                className="px-3 py-2 flex items-start justify-between gap-2 text-xs sm:text-sm"
+                              >
+                                <div className="flex items-start gap-2 min-w-0">
+                                  <span className="font-mono font-bold text-[#D62828] shrink-0 tabular-nums">
+                                    #{item.order}
+                                  </span>
+                                  <span className="font-semibold text-[#2B1215]">
+                                    {item.phrase}
+                                  </span>
+                                </div>
+                                {item.order === drawnPhrases.length && (
+                                  <span className="shrink-0 text-[11px] font-extrabold text-[#D62828] bg-[#FFE3EA] border border-[#D62828]/40 rounded-md px-1.5 py-0.5">
+                                    Atual
+                                  </span>
+                                )}
+                              </li>
                             ))}
                           </ul>
-                        </div>
+                        )
+                      ) : filteredRemainingPhrases.length === 0 ? (
+                        <p className="text-xs sm:text-sm text-[#6E474B] py-2">
+                          {remainingPhrases.length === 0
+                            ? 'Todas as frases já foram sorteadas!'
+                            : 'Nenhuma frase restante corresponde à busca.'}
+                        </p>
+                      ) : (
+                        <ul className="max-h-56 overflow-y-auto divide-y divide-[#E4A59F]/50 rounded-xl border border-[#E4A59F]/80 bg-[#FDF5EA]/60">
+                          {filteredRemainingPhrases.map((phrase) => (
+                            <li
+                              key={phrase}
+                              className="px-3 py-2 text-xs sm:text-sm font-medium text-[#2B1215]"
+                            >
+                              {phrase}
+                            </li>
+                          ))}
+                        </ul>
                       )}
-
-                      <div className="flex flex-col sm:flex-row gap-3">
-                        <button
-                          type="button"
-                          disabled={actionBusy}
-                          onClick={() =>
-                            verifySessionAndRun(
-                              () =>
-                                isFirebaseConfigured
-                                  ? validateWinnerInFirestore(claim)
-                                  : adminBingoActionLocalApi(adminToken, 'validate', {
-                                      participantId: claim.id,
-                                    }).then(() => {}),
-                              `Bingo de ${claim.name} validado com sucesso!`,
-                            )
-                          }
-                          className="retro-btn flex-1 min-h-[50px] px-5 py-3 rounded-xl bg-[#D62828] hover:bg-[#B91C1C] text-white font-display font-extrabold text-base border-2 border-[#4A0D12] retro-shadow-sm inline-flex items-center justify-center gap-2 cursor-pointer"
-                        >
-                          <Check className="w-5 h-5" />
-                          <span>Validar vencedor</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={actionBusy}
-                          onClick={() =>
-                            verifySessionAndRun(
-                              () =>
-                                isFirebaseConfigured
-                                  ? rejectClaimInFirestore(claim.id)
-                                  : adminBingoActionLocalApi(adminToken, 'reject', {
-                                      participantId: claim.id,
-                                    }).then(() => {}),
-                              `Solicitação de ${claim.name} devolvida para conferência.`,
-                            )
-                          }
-                          className="min-h-[50px] px-5 py-3 rounded-xl bg-[#FFFDF9] hover:bg-[#FFE3EA] border-2 border-[#4A0D12] font-bold text-sm text-[#2B1215] inline-flex items-center justify-center gap-2 cursor-pointer"
-                        >
-                          <XCircle className="w-5 h-5 text-[#D62828]" />
-                          <span>Rejeitar</span>
-                        </button>
-                      </div>
                     </div>
-                  );
-                })
-              )}
+                  )}
+                </div>
+              </section>
+
+              <div className="space-y-4">
+                <h2 className="font-display text-xl font-extrabold text-[#2B1215]">
+                  Solicitações de Bingo
+                </h2>
+
+                {pendingClaims.length === 0 ? (
+                  <div className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl p-6 text-center">
+                    <p className="font-bold text-[#2B1215]">
+                      Nenhuma solicitação de Bingo aguardando conferência no momento.
+                    </p>
+                    <p className="mt-1 text-sm text-[#6E474B]">
+                      Quando um convidado tocar em “GRITEI BINGO! 🏆”, a cartela dele aparecerá aqui
+                      automaticamente.
+                    </p>
+                  </div>
+                ) : (
+                  pendingClaims.map((claim) => {
+                    const lines = findWinningLines(claim.marked);
+                    const activeLine = claim.winningLine || lines[0] || null;
+                    return (
+                      <div
+                        key={claim.id}
+                        className="bg-[#FFFDF9] border-2 border-[#D62828] rounded-3xl p-5 retro-shadow-md space-y-4"
+                      >
+                        <div>
+                          <h3 className="font-display text-2xl font-extrabold text-[#2B1215]">
+                            {claim.name}
+                          </h3>
+                          <p className="text-sm font-semibold text-[#6E474B] tabular-nums">
+                            Código {claim.recoveryCode} · {activeLine?.label ?? 'Linha completa'} ·{' '}
+                            {claim.markedCount} de {MARKABLE_CELLS_COUNT} casas
+                          </p>
+                        </div>
+
+                        <BingoCardGrid
+                          cells={claim.card}
+                          marked={claim.marked}
+                          highlightedIndices={activeLine?.indices}
+                          interactive={false}
+                          compactPreview
+                        />
+
+                        {activeLine && (
+                          <div className="bg-[#FDF5EA] border border-[#E4A59F] rounded-xl p-3 text-xs sm:text-sm text-[#2B1215]">
+                            <p className="font-bold mb-1">Frases marcadas na sequência:</p>
+                            <ul className="list-disc pl-5 space-y-1">
+                              {activeLine.indices.map((idx) => {
+                                const phrase = claim.card[idx];
+                                const isFree = phrase === FREE_CELL_TEXT;
+                                const wasDrawn = drawnPhrasesSet.has(phrase);
+                                return (
+                                  <li key={idx}>
+                                    <span>{phrase}</span>
+                                    {drawnPhrases.length > 0 && !isFree && (
+                                      <span
+                                        className={`ml-2 inline-block text-[11px] font-bold px-1.5 py-0.5 rounded border ${
+                                          wasDrawn
+                                            ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                                            : 'bg-amber-50 text-amber-800 border-amber-300'
+                                        }`}
+                                      >
+                                        {wasDrawn ? 'Sorteada ✓' : 'Não sorteada'}
+                                      </span>
+                                    )}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          </div>
+                        )}
+
+                        <div className="flex flex-col sm:flex-row gap-3">
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={() =>
+                              verifySessionAndRun(
+                                () =>
+                                  isFirebaseConfigured
+                                    ? validateWinnerInFirestore(claim)
+                                    : adminBingoActionLocalApi(adminToken, 'validate', {
+                                        participantId: claim.id,
+                                      }).then(() => {}),
+                                `Bingo de ${claim.name} validado com sucesso!`,
+                              )
+                            }
+                            className="retro-btn flex-1 min-h-[50px] px-5 py-3 rounded-xl bg-[#D62828] hover:bg-[#B91C1C] text-white font-display font-extrabold text-base border-2 border-[#4A0D12] retro-shadow-sm inline-flex items-center justify-center gap-2 cursor-pointer"
+                          >
+                            <Check className="w-5 h-5" />
+                            <span>Validar vencedor</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={() =>
+                              verifySessionAndRun(
+                                () =>
+                                  isFirebaseConfigured
+                                    ? rejectClaimInFirestore(claim.id)
+                                    : adminBingoActionLocalApi(adminToken, 'reject', {
+                                        participantId: claim.id,
+                                      }).then(() => {}),
+                                `Solicitação de ${claim.name} devolvida para conferência.`,
+                              )
+                            }
+                            className="min-h-[50px] px-5 py-3 rounded-xl bg-[#FFFDF9] hover:bg-[#FFE3EA] border-2 border-[#4A0D12] font-bold text-sm text-[#2B1215] inline-flex items-center justify-center gap-2 cursor-pointer"
+                          >
+                            <XCircle className="w-5 h-5 text-[#D62828]" />
+                            <span>Rejeitar</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
             </div>
 
             <aside className="lg:col-span-4 space-y-4">
@@ -706,13 +1055,17 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
                   type="button"
                   disabled={actionBusy}
                   onClick={() =>
-                    verifySessionAndRun(
-                      () =>
-                        isFirebaseConfigured
-                          ? startNewRoundInFirestore(gameState.roundNumber)
-                          : adminBingoActionLocalApi(adminToken, 'new-round').then(() => {}),
-                      'Nova rodada iniciada! Novas cartelas foram distribuídas.',
-                    )
+                    verifySessionAndRun(async () => {
+                      if (isFirebaseConfigured) {
+                        await startNewRoundInFirestore(gameState.roundNumber);
+                        const clearRes = await adminBingoActionLocalApi(adminToken, 'clear-draws');
+                        if (clearRes.gameState) {
+                          onLocalBingoGameStateUpdate?.(clearRes.gameState);
+                        }
+                      } else {
+                        await adminBingoActionLocalApi(adminToken, 'new-round');
+                      }
+                    }, 'Nova rodada iniciada! Novas cartelas foram distribuídas.')
                   }
                   className="retro-btn w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#FF9EB5] hover:bg-[#ff8aa6] border-2 border-[#4A0D12] font-display font-extrabold text-sm text-[#2B1215] retro-shadow-sm inline-flex items-center justify-center gap-2 cursor-pointer"
                 >
@@ -720,7 +1073,8 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
                   <span>Iniciar nova rodada</span>
                 </button>
                 <p className="text-xs text-[#6E474B]">
-                  Gera cartelas novas para todos os convidados mantendo o histórico de vencedores.
+                  Gera cartelas novas para todos os convidados mantendo o histórico de vencedores e
+                  limpando o sorteio da rodada.
                 </p>
 
                 <div className="pt-3 border-t border-[#E4A59F]/60">
@@ -744,13 +1098,20 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
                           disabled={actionBusy}
                           onClick={() => {
                             setConfirmResetAll(false);
-                            verifySessionAndRun(
-                              () =>
-                                isFirebaseConfigured
-                                  ? resetAllGameInFirestore()
-                                  : adminBingoActionLocalApi(adminToken, 'reset').then(() => {}),
-                              'Bingo reiniciado do zero!',
-                            );
+                            verifySessionAndRun(async () => {
+                              if (isFirebaseConfigured) {
+                                await resetAllGameInFirestore();
+                                const clearRes = await adminBingoActionLocalApi(
+                                  adminToken,
+                                  'clear-draws',
+                                );
+                                if (clearRes.gameState) {
+                                  onLocalBingoGameStateUpdate?.(clearRes.gameState);
+                                }
+                              } else {
+                                await adminBingoActionLocalApi(adminToken, 'reset');
+                              }
+                            }, 'Bingo reiniciado do zero!');
                           }}
                           className="flex-1 min-h-[40px] rounded-lg bg-[#D62828] text-white text-xs font-bold cursor-pointer"
                         >
@@ -865,6 +1226,16 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
           />
         )}
 
+        {tab === 'alphabet' && (
+          <AlphabetAdminSection
+            adminToken={adminToken}
+            adminAlphabetState={adminAlphabetState}
+            clockOffsetMs={clockOffsetMs}
+            onAdminAlphabetUpdate={onAdminAlphabetUpdate}
+            onFeedback={setFeedback}
+          />
+        )}
+
         {tab === 'winners' && (
           <div className="space-y-4">
             <h2 className="font-display text-xl font-extrabold text-[#2B1215]">
@@ -903,6 +1274,7 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
                       highlightedIndices={w.winningLineIndices}
                       interactive={false}
                       compactPreview
+                      allowLegacy5x5
                     />
                   </div>
                 ))}

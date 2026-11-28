@@ -1,4 +1,4 @@
-export type GameModuleId = 'hub' | 'bingo' | 'quiz' | 'photos' | 'correio';
+export type GameModuleId = 'hub' | 'bingo' | 'quiz' | 'photos' | 'correio' | 'alphabet';
 
 export interface SharedParticipant {
   id: string;
@@ -423,3 +423,187 @@ export interface AdminCorreioState extends Omit<PublicCorreioState, 'ranking'> {
   editAuthorizedParticipantIds: string[];
   participantsCount: number;
 }
+
+/* ============================================================================
+ * CORRIDA DO ALFABETO — ADEDONHA DE CASA NOVA
+ * ============================================================================ */
+
+export const ALPHABET_SCORING_CONFIG = {
+  uniqueWordPoints: 100,
+  allSameWordMinPoints: 10,
+  firstSpeedBonus: 50,
+  minRoundMinutes: 1,
+  maxRoundMinutes: 20,
+  defaultRoundMinutes: 10,
+  lettersPerRound: 5,
+  minWordLength: 2,
+  maxWordLength: 30,
+} as const;
+
+export type AlphabetRoundStatus = 'waiting' | 'running' | 'closed' | 'published';
+
+export type AlphabetDictionaryStatus = 'verified' | 'unverified';
+
+export interface AlphabetAnswerRecord {
+  id: string;
+  roundNumber: number;
+  participantId: string;
+  letter: string;
+  word: string;
+  normalizedWord: string;
+  dictionaryStatus: AlphabetDictionaryStatus;
+  adminApproved: boolean;
+  invalidatedByAdmin: boolean;
+  submittedAtMs: number;
+}
+
+export interface AlphabetPlayerAnswerPublic {
+  id: string;
+  letter: string;
+  word: string;
+  dictionaryStatus: AlphabetDictionaryStatus;
+  submittedAtMs: number;
+}
+
+export interface AlphabetLetterResult {
+  letter: string;
+  answerId: string | null;
+  word: string | null;
+  normalizedWord: string | null;
+  canonicalGroupWord: string | null;
+  dictionaryStatus: AlphabetDictionaryStatus | null;
+  isValid: boolean;
+  invalidReason: 'empty' | 'invalidated' | 'unapproved' | null;
+  repeatCount: number;
+  totalValidForLetter: number;
+  speedPosition: number | null;
+  rarityPoints: number;
+  speedPoints: number;
+  totalPoints: number;
+}
+
+export interface AlphabetRoundRankingEntry {
+  rank: number;
+  participantId: string;
+  name: string;
+  roundScore: number;
+  validCount: number;
+  bestLetterScore: number;
+  completedCardAtMs: number | null;
+  completionElapsedMs: number | null;
+}
+
+export interface AlphabetCumulativeRankingEntry {
+  rank: number;
+  participantId: string;
+  name: string;
+  totalScore: number;
+  roundsPlayed: number;
+  bestLetterScore: number;
+  fastestCompletionMs: number | null;
+}
+
+export interface AlphabetRound {
+  roundNumber: number;
+  status: AlphabetRoundStatus;
+  durationMinutes: number;
+  letters: string[];
+  startedAt: number | null;
+  endsAt: number | null;
+  closedAt: number | null;
+  publishedAt: number | null;
+  merges: Record<string, Record<string, string>>;
+}
+
+export interface PublicAlphabetState {
+  roundNumber: number;
+  status: AlphabetRoundStatus;
+  durationMinutes: number;
+  strictMode: boolean;
+  letters: string[];
+  startedAt: number | null;
+  endsAt: number | null;
+  serverNow: number;
+  myAnswers: AlphabetPlayerAnswerPublic[];
+  mySubmittedCount: number;
+  connectedCount: number;
+  participantsWithAnswersCount: number;
+  completedPlayersCount: number;
+  letterResults: AlphabetLetterResult[] | null;
+  myRoundScore: number | null;
+  myRoundRank: number | null;
+  roundRanking: AlphabetRoundRankingEntry[] | null;
+  cumulativeRanking: AlphabetCumulativeRankingEntry[];
+  publishedRoundsCount: number;
+}
+
+export interface AlphabetReviewAnswerItem {
+  id: string;
+  participantId: string;
+  participantName: string;
+  word: string;
+  normalizedWord: string;
+  effectiveGroupKey: string;
+  dictionaryStatus: AlphabetDictionaryStatus;
+  adminApproved: boolean;
+  invalidatedByAdmin: boolean;
+  isValidForScoring: boolean;
+  submittedAtMs: number;
+  speedPosition: number | null;
+  rarityPoints: number;
+  speedPoints: number;
+  totalPoints: number;
+}
+
+export interface AlphabetReviewGroup {
+  letter: string;
+  groupKey: string;
+  displayWord: string;
+  count: number;
+  hasUnverified: boolean;
+  hasMergedVariations: boolean;
+  variations: string[];
+  answers: AlphabetReviewAnswerItem[];
+}
+
+export interface AlphabetLetterReviewSummary {
+  letter: string;
+  submittedCount: number;
+  validCount: number;
+  groups: AlphabetReviewGroup[];
+}
+
+export interface AlphabetCompletedPlayerInfo {
+  participantId: string;
+  name: string;
+  completedAtMs: number;
+  elapsedMs: number;
+}
+
+export interface AdminAlphabetState {
+  roundNumber: number;
+  status: AlphabetRoundStatus;
+  durationMinutes: number;
+  strictMode: boolean;
+  letters: string[];
+  startedAt: number | null;
+  endsAt: number | null;
+  serverNow: number;
+  connectedCount: number;
+  totalAnswersCount: number;
+  letterProgress: Array<{ letter: string; count: number }>;
+  completedPlayers: AlphabetCompletedPlayerInfo[];
+  reviewByLetter: AlphabetLetterReviewSummary[];
+  merges: Record<string, Record<string, string>>;
+  roundRanking: AlphabetRoundRankingEntry[];
+  cumulativeRanking: AlphabetCumulativeRankingEntry[];
+  publishedRoundsCount: number;
+}
+
+export interface AlphabetAiSuggestion {
+  letter: string;
+  word: string;
+  isHouseholdItem: boolean;
+  reason: string;
+}
+

@@ -1,6 +1,19 @@
-import React from 'react';
-import { ArrowLeft, Award, LogOut, QrCode, ShieldCheck, Sparkles, Trophy } from 'lucide-react';
+import React, { useState } from 'react';
 import {
+  ArrowLeft,
+  Award,
+  ChevronDown,
+  ChevronUp,
+  Dices,
+  LogOut,
+  QrCode,
+  ShieldCheck,
+  Sparkles,
+  Trophy,
+} from 'lucide-react';
+import {
+  BINGO_PHRASES,
+  GRID_SIZE,
   MARKABLE_CELLS_COUNT,
   findWinningLines,
   getBestAlmostLineCount,
@@ -36,11 +49,15 @@ export const GameView: React.FC<GameViewProps> = ({
   onOpenWinners,
   onSwitchPlayer,
 }) => {
+  const [showDrawnHistory, setShowDrawnHistory] = useState(false);
+
   const winningLines: WinningLine[] = findWinningLines(participant.marked);
   const hasBingo = winningLines.length > 0;
   const bestLineCount = getBestAlmostLineCount(participant.marked);
   const progressPercent = Math.round((participant.markedCount / MARKABLE_CELLS_COUNT) * 100);
   const isClosed = gameState.status === 'closed';
+  const drawnPhrases = gameState.drawnPhrases ?? [];
+  const latestDrawnPhrase = drawnPhrases.length > 0 ? drawnPhrases[drawnPhrases.length - 1] : null;
 
   return (
     <div className="min-h-[100dvh] flex flex-col pb-[calc(6rem+env(safe-area-inset-bottom))] lg:pb-10">
@@ -163,6 +180,57 @@ export const GameView: React.FC<GameViewProps> = ({
               )}
             </div>
 
+            {latestDrawnPhrase && (
+              <div className="bg-[#FFE3EA]/75 border-2 border-[#4A0D12] rounded-2xl p-3.5 sm:p-4 retro-shadow-sm mb-3.5 sm:mb-4 space-y-2">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[11px] sm:text-xs font-extrabold uppercase tracking-wider text-[#D62828] flex items-center gap-1.5 tabular-nums">
+                      <Dices className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        Última frase sorteada (#{drawnPhrases.length} de {BINGO_PHRASES.length})
+                      </span>
+                    </p>
+                    <p className="mt-1 font-display text-base sm:text-lg font-extrabold text-[#2B1215] leading-snug">
+                      {latestDrawnPhrase}
+                    </p>
+                  </div>
+                  {drawnPhrases.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowDrawnHistory((prev) => !prev)}
+                      className="min-h-[36px] px-2.5 py-1 rounded-xl bg-[#FFFDF9] border border-[#4A0D12] text-xs font-bold text-[#2B1215] inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <span>Ver todas ({drawnPhrases.length})</span>
+                      {showDrawnHistory ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                {showDrawnHistory && drawnPhrases.length > 1 && (
+                  <ul className="max-h-40 overflow-y-auto divide-y divide-[#E4A59F]/60 rounded-xl bg-[#FFFDF9] border border-[#4A0D12]/30">
+                    {[...drawnPhrases]
+                      .map((phrase, idx) => ({ phrase, order: idx + 1 }))
+                      .reverse()
+                      .map((item) => (
+                        <li
+                          key={item.phrase}
+                          className="px-3 py-1.5 flex items-start gap-2 text-xs text-[#2B1215]"
+                        >
+                          <span className="font-mono font-bold text-[#D62828] tabular-nums shrink-0">
+                            #{item.order}
+                          </span>
+                          <span className="font-semibold">{item.phrase}</span>
+                        </li>
+                      ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
             {/* 5x5 Interactive Grid */}
             <div className="bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-2xl sm:rounded-3xl p-2.5 sm:p-4 retro-shadow-md">
               <BingoCardGrid
@@ -216,8 +284,12 @@ export const GameView: React.FC<GameViewProps> = ({
                 ) : (
                   <p className="tabular-nums">
                     Melhor linha atual:{' '}
-                    <strong className="text-[#2B1215]">{bestLineCount} de 5 casas</strong>. Faltam{' '}
-                    <strong className="text-[#D62828]">{5 - bestLineCount}</strong> para você fazer Bingo!
+                    <strong className="text-[#2B1215]">
+                      {bestLineCount} de {GRID_SIZE} casas
+                    </strong>
+                    . Faltam{' '}
+                    <strong className="text-[#D62828]">{GRID_SIZE - bestLineCount}</strong> para
+                    você fazer Bingo!
                   </p>
                 )}
                 <p className="text-xs leading-relaxed">

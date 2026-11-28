@@ -1,20 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { GameStatus, Participant, PublicGameState, RecoveryCandidate } from '../shared/bingo';
-import type {
-  AdminCorreioState,
-  AdminPhotosState,
-  AdminQuizState,
-  CorreioSettings,
-  CorreioWinnerDeclaration,
-  PhotoCompetitionSettings,
-  PhotoEntryPublic,
-  PhotoWinnerDeclaration,
-  PublicCorreioState,
-  PublicPhotosState,
-  PublicQuizState,
-  QuizQuestion,
-  QuizSettings,
-  SharedParticipant,
+import {
+  ALPHABET_SCORING_CONFIG,
+  type AdminAlphabetState,
+  type AdminCorreioState,
+  type AdminPhotosState,
+  type AdminQuizState,
+  type AlphabetAiSuggestion,
+  type AlphabetPlayerAnswerPublic,
+  type CorreioSettings,
+  type CorreioWinnerDeclaration,
+  type PhotoCompetitionSettings,
+  type PhotoEntryPublic,
+  type PhotoWinnerDeclaration,
+  type PublicAlphabetState,
+  type PublicCorreioState,
+  type PublicPhotosState,
+  type PublicQuizState,
+  type QuizQuestion,
+  type QuizSettings,
+  type SharedParticipant,
 } from '../shared/games';
 
 async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
@@ -96,12 +101,20 @@ export async function claimBingoLocalApi(participantId: string) {
   );
 }
 
+export interface AdminBingoActionResponse {
+  ok?: boolean;
+  drawnPhrase?: string;
+  removedPhrase?: string | null;
+  drawnPhrases?: string[];
+  gameState?: PublicGameState;
+}
+
 export async function adminBingoActionLocalApi(
   token: string,
-  endpoint: 'validate' | 'reject' | 'status' | 'new-round' | 'reset',
+  endpoint: 'validate' | 'reject' | 'status' | 'new-round' | 'reset' | 'draw' | 'undo-draw' | 'clear-draws',
   body?: Record<string, unknown>,
-) {
-  return apiJson(`/api/admin/bingo/${endpoint}`, {
+): Promise<AdminBingoActionResponse> {
+  return apiJson<AdminBingoActionResponse>(`/api/admin/bingo/${endpoint}`, {
     method: 'POST',
     headers: adminHeaders(token),
     body: JSON.stringify(body || {}),
@@ -388,6 +401,128 @@ export async function exportCorreioResultsApi(token: string) {
 }
 
 /* ============================================================================
+ * CORRIDA DO ALFABETO API
+ * ============================================================================ */
+
+export interface SubmitAlphabetAnswerResponse {
+  saved?: boolean;
+  alreadyAnswered?: boolean;
+  autoClosed?: boolean;
+  needsUnverifiedConfirmation?: boolean;
+  strictRejected?: boolean;
+  dictionaryStatus?: 'verified' | 'unverified';
+  cleanedWord?: string;
+  answer?: AlphabetPlayerAnswerPublic;
+  state: PublicAlphabetState;
+}
+
+export async function submitAlphabetAnswerApi(
+  participantId: string,
+  letter: string,
+  word: string,
+  forceUnverified = false,
+): Promise<SubmitAlphabetAnswerResponse> {
+  return apiJson<SubmitAlphabetAnswerResponse>('/api/alphabet/answer', {
+    method: 'POST',
+    body: JSON.stringify({ participantId, letter, word, forceUnverified }),
+  });
+}
+
+export async function fetchAdminAlphabetApi(token: string): Promise<AdminAlphabetState> {
+  return apiJson<AdminAlphabetState>('/api/admin/alphabet/state', {
+    headers: adminHeaders(token),
+  });
+}
+
+export async function updateAlphabetSettingsApi(
+  token: string,
+  settings: { strictMode?: boolean; durationMinutes?: number },
+) {
+  return apiJson<{ adminState: AdminAlphabetState }>('/api/admin/alphabet/settings', {
+    method: 'PUT',
+    headers: adminHeaders(token),
+    body: JSON.stringify(settings),
+  });
+}
+
+export async function updateAlphabetLettersApi(
+  token: string,
+  input: { reroll?: boolean; letters?: string[]; durationMinutes?: number },
+) {
+  return apiJson<{ adminState: AdminAlphabetState }>('/api/admin/alphabet/letters', {
+    method: 'PUT',
+    headers: adminHeaders(token),
+    body: JSON.stringify(input),
+  });
+}
+
+export async function startAlphabetRoundApi(token: string, durationMinutes?: number) {
+  return apiJson<{ adminState: AdminAlphabetState }>('/api/admin/alphabet/start', {
+    method: 'POST',
+    headers: adminHeaders(token),
+    body: JSON.stringify({ durationMinutes }),
+  });
+}
+
+export async function endAlphabetRoundApi(token: string) {
+  return apiJson<{ adminState: AdminAlphabetState }>('/api/admin/alphabet/end', {
+    method: 'POST',
+    headers: adminHeaders(token),
+    body: JSON.stringify({}),
+  });
+}
+
+export async function reviewAlphabetRoundApi(
+  token: string,
+  input: {
+    action: 'approve' | 'invalidate' | 'restore' | 'merge' | 'unmerge';
+    answerId?: string;
+    letter?: string;
+    groupKey?: string;
+    sourceKey?: string;
+    targetKey?: string;
+  },
+) {
+  return apiJson<{ adminState: AdminAlphabetState }>('/api/admin/alphabet/review', {
+    method: 'POST',
+    headers: adminHeaders(token),
+    body: JSON.stringify(input),
+  });
+}
+
+export async function publishAlphabetRoundApi(token: string) {
+  return apiJson<{ adminState: AdminAlphabetState }>('/api/admin/alphabet/publish', {
+    method: 'POST',
+    headers: adminHeaders(token),
+    body: JSON.stringify({}),
+  });
+}
+
+export async function nextAlphabetRoundApi(token: string) {
+  return apiJson<{ adminState: AdminAlphabetState }>('/api/admin/alphabet/next-round', {
+    method: 'POST',
+    headers: adminHeaders(token),
+    body: JSON.stringify({}),
+  });
+}
+
+export async function resetAlphabetGameApi(token: string) {
+  return apiJson<{ adminState: AdminAlphabetState }>('/api/admin/alphabet/reset', {
+    method: 'POST',
+    headers: adminHeaders(token),
+    body: JSON.stringify({}),
+  });
+}
+
+export async function suggestAlphabetAiReviewApi(token: string) {
+  return apiJson<{ suggestions: AlphabetAiSuggestion[] }>('/api/admin/alphabet/ai-suggest', {
+    method: 'POST',
+    headers: adminHeaders(token),
+    body: JSON.stringify({}),
+  });
+}
+
+/* ============================================================================
  * REAL-TIME WEBSOCKET + FALLBACK HOOK
  * ============================================================================ */
 
@@ -454,6 +589,28 @@ const INITIAL_CORREIO_STATE: PublicCorreioState = {
   winnerDeclaration: null,
 };
 
+const INITIAL_ALPHABET_STATE: PublicAlphabetState = {
+  roundNumber: 1,
+  status: 'waiting',
+  durationMinutes: ALPHABET_SCORING_CONFIG.defaultRoundMinutes,
+  strictMode: false,
+  letters: [],
+  startedAt: null,
+  endsAt: null,
+  serverNow: Date.now(),
+  myAnswers: [],
+  mySubmittedCount: 0,
+  connectedCount: 0,
+  participantsWithAnswersCount: 0,
+  completedPlayersCount: 0,
+  letterResults: null,
+  myRoundScore: null,
+  myRoundRank: null,
+  roundRanking: null,
+  cumulativeRanking: [],
+  publishedRoundsCount: 0,
+};
+
 export interface LocalBingoRealtimeState {
   gameState: PublicGameState;
   participant: Participant | null;
@@ -471,6 +628,8 @@ export function useAlyneRealtime(
   const [adminPhotosState, setAdminPhotosState] = useState<AdminPhotosState | null>(null);
   const [correioState, setCorreioState] = useState<PublicCorreioState>(INITIAL_CORREIO_STATE);
   const [adminCorreioState, setAdminCorreioState] = useState<AdminCorreioState | null>(null);
+  const [alphabetState, setAlphabetState] = useState<PublicAlphabetState>(INITIAL_ALPHABET_STATE);
+  const [adminAlphabetState, setAdminAlphabetState] = useState<AdminAlphabetState | null>(null);
   const [localBingo, setLocalBingo] = useState<LocalBingoRealtimeState>({
     gameState: {
       roundNumber: 1,
@@ -479,6 +638,7 @@ export function useAlyneRealtime(
       pendingClaimsCount: 0,
       winners: [],
       latestWinner: null,
+      drawnPhrases: [],
     },
     participant: null,
     adminParticipants: [],
@@ -498,37 +658,38 @@ export function useAlyneRealtime(
       ? `?participantId=${encodeURIComponent(participantIdRef.current)}`
       : '';
     try {
-      const [quiz, photos, correio] = await Promise.all([
+      const [quiz, photos, correio, alphabet, bingoRes] = await Promise.all([
         apiJson<PublicQuizState>(`/api/quiz/state${qParam}`),
         apiJson<PublicPhotosState>(`/api/photos/state${qParam}`),
         apiJson<PublicCorreioState>(`/api/correio/state${qParam}`),
+        apiJson<PublicAlphabetState>(`/api/alphabet/state${qParam}`),
+        apiJson<{ gameState: PublicGameState; participant: Participant | null }>(
+          `/api/bingo/state${qParam}`,
+        ),
       ]);
       setQuizState(quiz);
-      setClockOffsetMs(quiz.serverNow - Date.now());
+      setClockOffsetMs(alphabet.serverNow - Date.now());
       setPhotosState(photos);
       setCorreioState(correio);
-
-      if (useLocalBingoFallback) {
-        const bingoRes = await apiJson<{ gameState: PublicGameState; participant: Participant | null }>(
-          `/api/bingo/state${qParam}`,
-        );
-        setLocalBingo((prev) => ({
-          ...prev,
-          gameState: bingoRes.gameState,
-          participant: bingoRes.participant,
-        }));
-      }
+      setAlphabetState(alphabet);
+      setLocalBingo((prev) => ({
+        ...prev,
+        gameState: bingoRes.gameState,
+        participant: useLocalBingoFallback ? bingoRes.participant : prev.participant,
+      }));
 
       if (adminTokenRef.current) {
         const token = adminTokenRef.current;
-        const [aQuiz, aPhotos, aCorreio] = await Promise.all([
+        const [aQuiz, aPhotos, aCorreio, aAlphabet] = await Promise.all([
           fetchAdminQuizApi(token).catch(() => null),
           fetchAdminPhotosApi(token).catch(() => null),
           fetchAdminCorreioApi(token).catch(() => null),
+          fetchAdminAlphabetApi(token).catch(() => null),
         ]);
         if (aQuiz) setAdminQuizState(aQuiz);
         if (aPhotos) setAdminPhotosState(aPhotos);
         if (aCorreio) setAdminCorreioState(aCorreio);
+        if (aAlphabet) setAdminAlphabetState(aAlphabet);
         if (useLocalBingoFallback) {
           const aBingo = await apiJson<{ gameState: PublicGameState; participants: Participant[] }>(
             '/api/admin/bingo/participants',
@@ -584,10 +745,12 @@ export function useAlyneRealtime(
             quiz?: PublicQuizState;
             photos?: PublicPhotosState;
             correio?: PublicCorreioState;
+            alphabet?: PublicAlphabetState;
             bingo?: { gameState: PublicGameState; participant: Participant | null };
             adminQuiz?: AdminQuizState;
             adminPhotos?: AdminPhotosState;
             adminCorreio?: AdminCorreioState;
+            adminAlphabet?: AdminAlphabetState;
             adminBingoParticipants?: Participant[];
             data?: unknown;
             adminData?: unknown;
@@ -602,6 +765,10 @@ export function useAlyneRealtime(
             }
             if (msg.photos) setPhotosState(msg.photos);
             if (msg.correio) setCorreioState(msg.correio);
+            if (msg.alphabet) {
+              setAlphabetState(msg.alphabet);
+              setClockOffsetMs(msg.alphabet.serverNow - Date.now());
+            }
             if (msg.bingo) {
               setLocalBingo((prev) => ({
                 ...prev,
@@ -613,6 +780,7 @@ export function useAlyneRealtime(
             if (msg.adminQuiz) setAdminQuizState(msg.adminQuiz);
             if (msg.adminPhotos) setAdminPhotosState(msg.adminPhotos);
             if (msg.adminCorreio) setAdminCorreioState(msg.adminCorreio);
+            if (msg.adminAlphabet) setAdminAlphabetState(msg.adminAlphabet);
             setInitialSyncDone(true);
           } else if (msg.type === 'quiz:update' && msg.data) {
             const nextQuiz = msg.data as PublicQuizState;
@@ -625,6 +793,11 @@ export function useAlyneRealtime(
           } else if (msg.type === 'correio:update' && msg.data) {
             setCorreioState(msg.data as PublicCorreioState);
             if (msg.adminData) setAdminCorreioState(msg.adminData as AdminCorreioState);
+          } else if (msg.type === 'alphabet:update' && msg.data) {
+            const nextAlphabet = msg.data as PublicAlphabetState;
+            setAlphabetState(nextAlphabet);
+            setClockOffsetMs(nextAlphabet.serverNow - Date.now());
+            if (msg.adminData) setAdminAlphabetState(msg.adminData as AdminAlphabetState);
           } else if (msg.type === 'bingo:update' && msg.data) {
             setLocalBingo((prev) => ({
               gameState: msg.data as PublicGameState,
@@ -698,6 +871,10 @@ export function useAlyneRealtime(
     setCorreioState,
     adminCorreioState,
     setAdminCorreioState,
+    alphabetState,
+    setAlphabetState,
+    adminAlphabetState,
+    setAdminAlphabetState,
     localBingo,
     setLocalBingo,
     clockOffsetMs,

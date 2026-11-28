@@ -47,7 +47,7 @@ export const RetroBrandMark: React.FC<RetroBrandMarkProps> = ({ compact = false 
           />
         </svg>
         <span className="font-display text-lg font-extrabold tracking-tight text-[#D62828] whitespace-nowrap">
-          BINGO <span className="text-[#2B1215] font-bold">da Alyne</span>
+          GINCANA <span className="text-[#2B1215] font-bold">da Alyne</span>
         </span>
       </div>
     );
@@ -83,7 +83,7 @@ export const RetroBrandMark: React.FC<RetroBrandMarkProps> = ({ compact = false 
               transform: 'rotate(-2deg)',
             }}
           >
-            BINGO DA ALYNE
+            GINCANA DA ALYNE
           </h1>
 
           {/* Blush pink oval ribbon inspired by party poster */}
@@ -92,7 +92,7 @@ export const RetroBrandMark: React.FC<RetroBrandMarkProps> = ({ compact = false 
             style={{ transform: 'rotate(-1.5deg)' }}
           >
             <span className="font-display text-sm sm:text-base font-bold tracking-wide text-[#2B1215]">
-              Aniversário &amp; Chá de Casa Nova
+              Alyne Games · Aniversário &amp; Chá de Casa Nova
             </span>
           </div>
         </div>

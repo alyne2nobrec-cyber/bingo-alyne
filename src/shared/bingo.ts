@@ -1,7 +1,8 @@
-export const FREE_CELL_INDEX = 12;
+export const GRID_SIZE = 3;
+export const FREE_CELL_INDEX = 4;
 export const FREE_CELL_TEXT = 'LIVRE 🎉';
-export const TOTAL_CELLS = 25;
-export const MARKABLE_CELLS_COUNT = 24;
+export const TOTAL_CELLS = 9;
+export const MARKABLE_CELLS_COUNT = 8;
 
 export const BINGO_PHRASES: readonly string[] = [
   'Já ouviu a Alyne falar de Deus.',
@@ -52,18 +53,14 @@ export interface WinningLine {
 }
 
 export const WINNING_LINES: readonly WinningLine[] = [
-  { label: 'Linha 1', indices: [0, 1, 2, 3, 4] },
-  { label: 'Linha 2', indices: [5, 6, 7, 8, 9] },
-  { label: 'Linha 3', indices: [10, 11, 12, 13, 14] },
-  { label: 'Linha 4', indices: [15, 16, 17, 18, 19] },
-  { label: 'Linha 5', indices: [20, 21, 22, 23, 24] },
-  { label: 'Coluna B', indices: [0, 5, 10, 15, 20] },
-  { label: 'Coluna I', indices: [1, 6, 11, 16, 21] },
-  { label: 'Coluna N', indices: [2, 7, 12, 17, 22] },
-  { label: 'Coluna G', indices: [3, 8, 13, 18, 23] },
-  { label: 'Coluna O', indices: [4, 9, 14, 19, 24] },
-  { label: 'Diagonal principal', indices: [0, 6, 12, 18, 24] },
-  { label: 'Diagonal secundária', indices: [4, 8, 12, 16, 20] },
+  { label: 'Linha 1', indices: [0, 1, 2] },
+  { label: 'Linha 2', indices: [3, 4, 5] },
+  { label: 'Linha 3', indices: [6, 7, 8] },
+  { label: 'Coluna A', indices: [0, 3, 6] },
+  { label: 'Coluna L', indices: [1, 4, 7] },
+  { label: 'Coluna Y', indices: [2, 5, 8] },
+  { label: 'Diagonal principal', indices: [0, 4, 8] },
+  { label: 'Diagonal secundária', indices: [2, 4, 6] },
 ];
 
 export type ClaimStatus = 'none' | 'pending' | 'validated' | 'rejected';
@@ -103,6 +100,27 @@ export interface PublicGameState {
   pendingClaimsCount: number;
   winners: WinnerRecord[];
   latestWinner: WinnerRecord | null;
+  drawnPhrases: string[];
+}
+
+const VALID_BINGO_PHRASE_SET = new Set<string>(BINGO_PHRASES);
+
+export function normalizeDrawnPhrases(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of input) {
+    if (typeof item === 'string' && VALID_BINGO_PHRASE_SET.has(item) && !seen.has(item)) {
+      seen.add(item);
+      result.push(item);
+    }
+  }
+  return result;
+}
+
+export function getRemainingBingoPhrases(drawnPhrases: readonly string[]): string[] {
+  const drawnSet = new Set(drawnPhrases);
+  return BINGO_PHRASES.filter((phrase) => !drawnSet.has(phrase));
 }
 
 export interface RecoveryCandidate {
@@ -193,5 +211,50 @@ export function generateUniqueCard(existingSignatures: Set<string>): {
       ...picked.slice(FREE_CELL_INDEX),
     ],
     signature: picked.join('|'),
+  };
+}
+
+export const LEGACY_5X5_TO_3X3_INDICES = [6, 7, 8, 11, 12, 13, 16, 17, 18] as const;
+
+export function projectCardTo3x3(
+  rawCard: readonly string[],
+  rawMarked: readonly number[],
+): {
+  card: string[];
+  marked: number[];
+  isLegacy25: boolean;
+} {
+  if (rawCard.length === TOTAL_CELLS) {
+    return {
+      card: [...rawCard],
+      marked: normalizeMarked([...rawMarked]),
+      isLegacy25: false,
+    };
+  }
+  if (rawCard.length === 25) {
+    const card3x3 = LEGACY_5X5_TO_3X3_INDICES.map((legacyIdx) =>
+      legacyIdx === 12 ? FREE_CELL_TEXT : rawCard[legacyIdx] ?? '',
+    );
+    const legacyTo3x3 = new Map<number, number>(
+      LEGACY_5X5_TO_3X3_INDICES.map((legacyIdx, idx3x3) => [legacyIdx, idx3x3]),
+    );
+    const mappedMarked: number[] = [FREE_CELL_INDEX];
+    for (const idx of rawMarked) {
+      const mapped = legacyTo3x3.get(idx);
+      if (mapped !== undefined) {
+        mappedMarked.push(mapped);
+      }
+    }
+    return {
+      card: card3x3,
+      marked: normalizeMarked(mappedMarked),
+      isLegacy25: true,
+    };
+  }
+  const fallback = generateUniqueCard(new Set());
+  return {
+    card: fallback.cells,
+    marked: [FREE_CELL_INDEX],
+    isLegacy25: false,
   };
 }

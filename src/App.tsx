@@ -23,6 +23,7 @@ import {
   type WinningLine,
 } from './shared/bingo';
 import type { GameModuleId } from './shared/games';
+import { AlphabetView } from './components/AlphabetView';
 import { CorreioView } from './components/CorreioView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FirestoreSetupBanner } from './components/FirestoreSetupBanner';
@@ -46,6 +47,7 @@ const INITIAL_GAME_STATE: PublicGameState = {
   pendingClaimsCount: 0,
   winners: [],
   latestWinner: null,
+  drawnPhrases: [],
 };
 
 function getInitialRouteState(): {
@@ -61,7 +63,7 @@ function getInitialRouteState(): {
   const urlPid = url.searchParams.get('p');
   const storedPid = window.localStorage.getItem(PARTICIPANT_STORAGE_KEY);
   const gameParam = url.searchParams.get('game');
-  const validGames: GameModuleId[] = ['hub', 'bingo', 'quiz', 'photos', 'correio'];
+  const validGames: GameModuleId[] = ['hub', 'bingo', 'quiz', 'photos', 'correio', 'alphabet'];
   const initialGame: GameModuleId =
     gameParam && validGames.includes(gameParam as GameModuleId)
       ? (gameParam as GameModuleId)
@@ -115,6 +117,10 @@ export default function App() {
     setCorreioState,
     adminCorreioState,
     setAdminCorreioState,
+    alphabetState,
+    setAlphabetState,
+    adminAlphabetState,
+    setAdminAlphabetState,
     localBingo,
     setLocalBingo,
     clockOffsetMs,
@@ -212,7 +218,14 @@ export default function App() {
     return () => unsub();
   }, [participantId, persistParticipantId]);
 
-  const effectiveGameState = isFirebaseConfigured ? firestoreGameState : localBingo.gameState;
+  const effectiveGameState: PublicGameState = isFirebaseConfigured
+    ? {
+        ...firestoreGameState,
+        drawnPhrases: initialSyncDone
+          ? localBingo.gameState.drawnPhrases
+          : firestoreGameState.drawnPhrases,
+      }
+    : localBingo.gameState;
   const effectiveParticipant = isFirebaseConfigured
     ? firestoreParticipant
     : localBingo.participant;
@@ -340,7 +353,16 @@ export default function App() {
       } catch (err) {
         setFirestoreParticipant(prevParticipant);
         const msg = err instanceof Error ? err.message : '';
-        setToastError(msg || 'Sem conexão com o Firebase Firestore. Tente novamente.');
+        if (
+          msg.includes('permission') ||
+          msg.includes('PERMISSION_DENIED') ||
+          msg.includes('Missing or insufficient permissions')
+        ) {
+          setFirestoreNeedsRules(true);
+          setToastError('Publique as regras atualizadas do arquivo firestore.rules no Console do Firebase.');
+        } else {
+          setToastError(msg || 'Sem conexão com o Firebase Firestore. Tente novamente.');
+        }
       }
     } else {
       setLocalBingo((prev) => ({ ...prev, participant: optimisticParticipant }));
@@ -371,7 +393,16 @@ export default function App() {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
-      setToastError(msg || 'Erro ao enviar seu Bingo!');
+      if (
+        msg.includes('permission') ||
+        msg.includes('PERMISSION_DENIED') ||
+        msg.includes('Missing or insufficient permissions')
+      ) {
+        setFirestoreNeedsRules(true);
+        setToastError('Publique as regras atualizadas do arquivo firestore.rules no Console do Firebase.');
+      } else {
+        setToastError(msg || 'Erro ao enviar seu Bingo!');
+      }
     }
   }
 
@@ -407,12 +438,18 @@ export default function App() {
         <OrganizerPanel
           gameState={effectiveGameState}
           localBingoParticipants={localBingo.adminParticipants}
+          onLocalBingoGameStateUpdate={(nextGameState) =>
+            setLocalBingo((prev) => ({ ...prev, gameState: nextGameState }))
+          }
           adminQuizState={adminQuizState}
           onAdminQuizUpdate={setAdminQuizState}
           adminPhotosState={adminPhotosState}
           onAdminPhotosUpdate={setAdminPhotosState}
           adminCorreioState={adminCorreioState}
           onAdminCorreioUpdate={setAdminCorreioState}
+          adminAlphabetState={adminAlphabetState}
+          onAdminAlphabetUpdate={setAdminAlphabetState}
+          clockOffsetMs={clockOffsetMs}
           adminToken={adminToken}
           onAdminTokenChange={setAdminToken}
           onBackToGame={closeAdminView}
@@ -435,6 +472,7 @@ export default function App() {
           quizState={quizState}
           photosState={photosState}
           correioState={correioState}
+          alphabetState={alphabetState}
           onSelectGame={setActiveGame}
           onOpenAdmin={openAdminView}
           onOpenQr={() => setShowQrModal(true)}
@@ -474,6 +512,16 @@ export default function App() {
           participant={effectiveParticipant}
           photosState={photosState}
           onPhotosStateUpdate={setPhotosState}
+          onBackToHub={() => setActiveGame('hub')}
+          onOpenAdmin={openAdminView}
+          onOpenQr={() => setShowQrModal(true)}
+        />
+      ) : activeGame === 'alphabet' ? (
+        <AlphabetView
+          participant={effectiveParticipant}
+          alphabetState={alphabetState}
+          clockOffsetMs={clockOffsetMs}
+          onAlphabetStateUpdate={setAlphabetState}
           onBackToHub={() => setActiveGame('hub')}
           onOpenAdmin={openAdminView}
           onOpenQr={() => setShowQrModal(true)}

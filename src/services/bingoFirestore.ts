@@ -26,11 +26,16 @@ function requireDb(): Firestore {
 }
 import {
   FREE_CELL_INDEX,
+  FREE_CELL_TEXT,
+  GRID_SIZE,
+  LEGACY_5X5_TO_3X3_INDICES,
   TOTAL_CELLS,
   countMarkedNonFree,
   findWinningLines,
   generateUniqueCard,
+  normalizeDrawnPhrases,
   normalizeMarked,
+  projectCardTo3x3,
   type ClaimStatus,
   type GameStatus,
   type Participant,
@@ -98,19 +103,24 @@ function createId(): string {
 }
 
 function mapParticipantDoc(data: DocumentData): Participant {
-  const card = Array.isArray(data.card) ? (data.card as string[]) : [];
-  const marked = normalizeMarked(Array.isArray(data.marked) ? (data.marked as number[]) : [FREE_CELL_INDEX]);
-  const winningLine = data.winningLine ? (data.winningLine as WinningLine) : null;
+  const rawCard = Array.isArray(data.card) ? (data.card as string[]) : [];
+  const rawMarked = Array.isArray(data.marked) ? (data.marked as number[]) : [FREE_CELL_INDEX];
+  const projected = projectCardTo3x3(rawCard, rawMarked);
+  const rawWinningLine = data.winningLine ? (data.winningLine as WinningLine) : null;
+  const winningLine =
+    rawWinningLine && Array.isArray(rawWinningLine.indices) && rawWinningLine.indices.length === GRID_SIZE
+      ? rawWinningLine
+      : null;
 
   return {
     id: String(data.id),
     roundNumber: Number(data.roundNumber || 1),
     name: String(data.name || ''),
     recoveryCode: String(data.recoveryCode || ''),
-    card,
-    marked,
-    markedCount: countMarkedNonFree(marked),
-    claimStatus: (data.claimStatus as ClaimStatus) || 'none',
+    card: projected.card,
+    marked: projected.marked,
+    markedCount: countMarkedNonFree(projected.marked),
+    claimStatus: projected.isLegacy25 && data.claimStatus === 'pending' ? 'none' : ((data.claimStatus as ClaimStatus) || 'none'),
     winningLine,
     claimAt: data.claimAt ? timestampToIso(data.claimAt) : null,
     createdAt: timestampToIso(data.createdAt),
@@ -134,7 +144,11 @@ function mapWinnerDoc(data: DocumentData): WinnerRecord {
   };
 }
 
-export async function ensureGameDoc(): Promise<{ roundNumber: number; status: GameStatus }> {
+export async function ensureGameDoc(): Promise<{
+  roundNumber: number;
+  status: GameStatus;
+  drawnPhrases: string[];
+}> {
   const firestore = requireDb();
   const gameRef = doc(firestore, 'game', 'current');
   try {
@@ -144,14 +158,24 @@ export async function ensureGameDoc(): Promise<{ roundNumber: number; status: Ga
       return {
         roundNumber: Number(data.roundNumber || 1),
         status: (data.status as GameStatus) || 'active',
+        drawnPhrases: normalizeDrawnPhrases(data.drawnPhrases),
       };
     }
-    await setDoc(gameRef, {
-      roundNumber: 1,
-      status: 'active',
-      updatedAt: serverTimestamp(),
-    });
-    return { roundNumber: 1, status: 'active' };
+    try {
+      await setDoc(gameRef, {
+        roundNumber: 1,
+        status: 'active',
+        drawnPhrases: [],
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      await setDoc(gameRef, {
+        roundNumber: 1,
+        status: 'active',
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return { roundNumber: 1, status: 'active', drawnPhrases: [] };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'game/current');
   }
@@ -168,6 +192,7 @@ export function subscribeGameAndWinners(
   const firestore = db;
   let roundNumber = 1;
   let status: GameStatus = 'active';
+  let drawnPhrases: string[] = [];
   let winners: WinnerRecord[] = [];
   let participantCount = 0;
   let pendingClaimsCount = 0;
@@ -181,6 +206,7 @@ export function subscribeGameAndWinners(
       pendingClaimsCount,
       winners,
       latestWinner: winners.length > 0 ? winners[0] : null,
+      drawnPhrases,
     });
   };
 
@@ -222,6 +248,7 @@ export function subscribeGameAndWinners(
       const roundChanged = nextRound !== roundNumber || !unsubParticipants;
       roundNumber = nextRound;
       status = (data.status as GameStatus) || 'active';
+      drawnPhrases = normalizeDrawnPhrases(data.drawnPhrases);
       if (roundChanged) {
         subscribeRoundCounts(roundNumber);
       }
@@ -460,6 +487,10 @@ export async function toggleParticipantCell(
     throw new Error('Esta rodada do bingo já foi encerrada pela organização.');
   }
 
+  const firestore = requireDb();
+  const docRef = doc(firestore, 'participants', participant.id);
+  const path = `participants/${participant.id}`;
+
   const nextSet = new Set(participant.marked);
   if (nextSet.has(index)) {
     nextSet.delete(index);
@@ -483,9 +514,11 @@ export async function toggleParticipantCell(
     clearClaimAt = true;
   }
 
-  const firestore = requireDb();
-  const path = `participants/${participant.id}`;
   try {
+    const existingSnap = await getDoc(docRef);
+    const existingCard = existingSnap.exists() ? existingSnap.data().card : null;
+    const isLegacy25Doc = Array.isArray(existingCard) && existingCard.length === 25;
+
     const updatePayload: Record<string, unknown> = {
       marked: updatedMarked,
       claimStatus: nextClaimStatus,
@@ -495,7 +528,44 @@ export async function toggleParticipantCell(
     if (clearClaimAt) {
       updatePayload.claimAt = null;
     }
-    await updateDoc(doc(firestore, 'participants', participant.id), updatePayload);
+
+    if (isLegacy25Doc) {
+      const card3x3 =
+        participant.card.length === TOTAL_CELLS
+          ? participant.card
+          : projectCardTo3x3(existingCard as string[], []).card;
+      const sig3x3 = card3x3.filter((c) => c !== FREE_CELL_TEXT).join('|');
+      try {
+        await updateDoc(docRef, {
+          ...updatePayload,
+          card: card3x3,
+          cardSignature: sig3x3,
+        });
+      } catch (upgradeErr) {
+        const msg = upgradeErr instanceof Error ? upgradeErr.message : String(upgradeErr);
+        if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
+          // Live manual rules still expect 25-item card: map 3x3 indices to inner 5x5 indices
+          const legacyMarked = Array.from(
+            new Set(updatedMarked.map((idx3) => LEGACY_5X5_TO_3X3_INDICES[idx3] ?? 12)),
+          ).sort((a, b) => a - b);
+          const legacyPayload: Record<string, unknown> = {
+            marked: legacyMarked,
+            claimStatus: nextClaimStatus,
+            winningLine: null,
+            updatedAt: serverTimestamp(),
+          };
+          if (clearClaimAt) {
+            legacyPayload.claimAt = null;
+          }
+          await updateDoc(docRef, legacyPayload);
+          return;
+        }
+        throw upgradeErr;
+      }
+      return;
+    }
+
+    await updateDoc(docRef, updatePayload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -590,6 +660,20 @@ export async function setGameStatusInFirestore(status: GameStatus): Promise<void
   }
 }
 
+export async function syncDrawnPhrasesToFirestore(drawnPhrases: string[]): Promise<boolean> {
+  if (!db) return false;
+  try {
+    await updateDoc(doc(db, 'game', 'current'), {
+      drawnPhrases: normalizeDrawnPhrases(drawnPhrases),
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch {
+    // Graceful fallback when live manual Firestore rules do not yet include drawnPhrases
+    return false;
+  }
+}
+
 export async function startNewRoundInFirestore(currentRound: number): Promise<void> {
   const firestore = requireDb();
   const nextRound = currentRound + 1;
@@ -635,6 +719,8 @@ export async function startNewRoundInFirestore(currentRound: number): Promise<vo
         updatedAt: serverTimestamp(),
       });
     }
+
+    await syncDrawnPhrasesToFirestore([]);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'game/current');
   }
@@ -662,6 +748,8 @@ export async function resetAllGameInFirestore(): Promise<void> {
       status: 'active',
       updatedAt: serverTimestamp(),
     });
+
+    await syncDrawnPhrasesToFirestore([]);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'game/current');
   }

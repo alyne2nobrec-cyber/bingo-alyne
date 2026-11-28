@@ -3,9 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   FREE_CELL_INDEX,
+  TOTAL_CELLS,
   countMarkedNonFree,
   findWinningLines,
   generateUniqueCard,
+  getRemainingBingoPhrases,
+  normalizeDrawnPhrases,
   normalizeMarked,
   type ClaimStatus,
   type GameStatus,
@@ -16,15 +19,25 @@ import {
   type WinningLine,
 } from '../src/shared/bingo';
 import {
+  ALPHABET_SCORING_CONFIG,
   INITIAL_QUIZ_QUESTIONS,
+  type AdminAlphabetState,
   type AdminCorreioState,
   type AdminPhotosState,
   type AdminQuizState,
+  type AlphabetAnswerRecord,
+  type AlphabetCompletedPlayerInfo,
+  type AlphabetCumulativeRankingEntry,
+  type AlphabetDictionaryStatus,
+  type AlphabetPlayerAnswerPublic,
+  type AlphabetRound,
+  type AlphabetRoundRankingEntry,
   type CompetitionStatus,
   type CorreioMessagePublic,
   type CorreioRankingEntry,
   type CorreioSettings,
   type CorreioWinnerDeclaration,
+  type PublicAlphabetState,
   type PhotoCompetitionSettings,
   type PhotoEntryPublic,
   type PhotoRankingEntry,
@@ -44,10 +57,19 @@ import {
   type SharedParticipant,
 } from '../src/shared/games';
 import {
+  drawRoundLetters,
+  normalizeAlphabetWord,
+  scoreAlphabetRound,
+  computeCumulativeAlphabetRanking,
+  validateAlphabetWordInput,
+  validateRoundLetters,
+} from '../src/shared/alphabet';
+import {
   deleteImageFromCloudinary,
   isCloudinaryConfigured,
   uploadImageToCloudinary,
 } from './cloudinary';
+import { checkWord, hasDictionaryWord } from './dictionary';
 import {
   createPhotoIndexInFirestore,
   deletePhotoIndexInFirestore,
@@ -118,6 +140,7 @@ interface StoreState {
     roundNumber: number;
     status: GameStatus;
     winners: WinnerRecord[];
+    drawnPhrases: string[];
   };
   quiz: {
     settings: QuizSettings;
@@ -138,6 +161,12 @@ interface StoreState {
     editAuthorizedParticipantIds: string[];
     winnerDeclaration: CorreioWinnerDeclaration | null;
   };
+  alphabet: {
+    strictMode: boolean;
+    currentRound: AlphabetRound;
+    pastRounds: AlphabetRound[];
+    answers: AlphabetAnswerRecord[];
+  };
 }
 
 function createDefaultState(): StoreState {
@@ -148,6 +177,7 @@ function createDefaultState(): StoreState {
       roundNumber: 1,
       status: 'active',
       winners: [],
+      drawnPhrases: [],
     },
     quiz: {
       settings: {
@@ -192,6 +222,22 @@ function createDefaultState(): StoreState {
       editAuthorizedParticipantIds: [],
       winnerDeclaration: null,
     },
+    alphabet: {
+      strictMode: false,
+      currentRound: {
+        roundNumber: 1,
+        status: 'waiting',
+        durationMinutes: ALPHABET_SCORING_CONFIG.defaultRoundMinutes,
+        letters: drawRoundLetters([]),
+        startedAt: null,
+        endsAt: null,
+        closedAt: null,
+        publishedAt: null,
+        merges: {},
+      },
+      pastRounds: [],
+      answers: [],
+    },
   };
 }
 
@@ -203,13 +249,39 @@ function loadStateFromDisk(): StoreState {
     }
     const raw = fs.readFileSync(STATE_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<StoreState>;
+    const rawParticipants = parsed.participants ?? defaults.participants;
+    const migratedParticipants: Record<string, StoredParticipant> = {};
+    const seenSignatures = new Set<string>();
+    for (const [pid, p] of Object.entries(rawParticipants)) {
+      if (Array.isArray(p.card) && p.card.length === TOTAL_CELLS) {
+        if (p.cardSignature) seenSignatures.add(p.cardSignature);
+        migratedParticipants[pid] = {
+          ...p,
+          marked: normalizeMarked(p.marked),
+        };
+      } else {
+        const { cells, signature } = generateUniqueCard(seenSignatures);
+        seenSignatures.add(signature);
+        migratedParticipants[pid] = {
+          ...p,
+          card: cells,
+          cardSignature: signature,
+          marked: [FREE_CELL_INDEX],
+          claimStatus: 'none',
+          winningLine: null,
+          claimAt: null,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+    }
     return {
       adminPin: parsed.adminPin ?? defaults.adminPin,
-      participants: parsed.participants ?? defaults.participants,
+      participants: migratedParticipants,
       bingo: {
         ...defaults.bingo,
         ...(parsed.bingo || {}),
         winners: Array.isArray(parsed.bingo?.winners) ? parsed.bingo.winners : [],
+        drawnPhrases: normalizeDrawnPhrases(parsed.bingo?.drawnPhrases),
       },
       quiz: (() => {
         const legacyQuiz = parsed.quiz as
@@ -267,6 +339,21 @@ function loadStateFromDisk(): StoreState {
           ? parsed.correio.editAuthorizedParticipantIds
           : [],
         winnerDeclaration: parsed.correio?.winnerDeclaration ?? null,
+      },
+      alphabet: {
+        strictMode: Boolean(parsed.alphabet?.strictMode),
+        currentRound: parsed.alphabet?.currentRound
+          ? {
+              ...defaults.alphabet.currentRound,
+              ...parsed.alphabet.currentRound,
+              letters: Array.isArray(parsed.alphabet.currentRound.letters) && parsed.alphabet.currentRound.letters.length === ALPHABET_SCORING_CONFIG.lettersPerRound
+                ? parsed.alphabet.currentRound.letters
+                : defaults.alphabet.currentRound.letters,
+              merges: parsed.alphabet.currentRound.merges ?? {},
+            }
+          : defaults.alphabet.currentRound,
+        pastRounds: Array.isArray(parsed.alphabet?.pastRounds) ? parsed.alphabet.pastRounds : [],
+        answers: Array.isArray(parsed.alphabet?.answers) ? parsed.alphabet.answers : [],
       },
     };
   } catch (err) {
@@ -504,6 +591,7 @@ export function getLocalPublicGameState(): PublicGameState {
     pendingClaimsCount,
     winners: store.bingo.winners,
     latestWinner: store.bingo.winners[0] ?? null,
+    drawnPhrases: [...store.bingo.drawnPhrases],
   };
 }
 
@@ -536,7 +624,7 @@ export function toggleLocalBingoCell(participantId: string, index: number): Part
   if (store.bingo.status === 'closed') {
     throw new Error('Esta rodada do bingo já foi encerrada pela organização.');
   }
-  if (!Number.isInteger(index) || index < 0 || index >= 25 || index === FREE_CELL_INDEX) {
+  if (!Number.isInteger(index) || index < 0 || index >= TOTAL_CELLS || index === FREE_CELL_INDEX) {
     return toBingoParticipant(p);
   }
   const set = new Set(p.marked);
@@ -623,6 +711,7 @@ export function startLocalNewRound(): void {
   const nextRound = store.bingo.roundNumber + 1;
   store.bingo.roundNumber = nextRound;
   store.bingo.status = 'active';
+  store.bingo.drawnPhrases = [];
   const signatures = new Set<string>();
   const now = new Date().toISOString();
   for (const p of Object.values(store.participants)) {
@@ -644,6 +733,7 @@ export function resetLocalBingo(): void {
   store.bingo.roundNumber = 1;
   store.bingo.status = 'active';
   store.bingo.winners = [];
+  store.bingo.drawnPhrases = [];
   const signatures = new Set<string>();
   const now = new Date().toISOString();
   for (const p of Object.values(store.participants)) {
@@ -659,6 +749,41 @@ export function resetLocalBingo(): void {
     p.updatedAt = now;
   }
   schedulePersist();
+}
+
+export function drawLocalBingoPhrase(): { drawnPhrase: string; drawnPhrases: string[] } {
+  const remaining = getRemainingBingoPhrases(store.bingo.drawnPhrases);
+  if (remaining.length === 0) {
+    throw new Error('Todas as 40 frases do Bingo já foram sorteadas nesta rodada.');
+  }
+  const index = crypto.randomInt(remaining.length);
+  const drawnPhrase = remaining[index];
+  store.bingo.drawnPhrases = [...store.bingo.drawnPhrases, drawnPhrase];
+  schedulePersist();
+  return {
+    drawnPhrase,
+    drawnPhrases: [...store.bingo.drawnPhrases],
+  };
+}
+
+export function undoLocalBingoDraw(): { removedPhrase: string | null; drawnPhrases: string[] } {
+  if (store.bingo.drawnPhrases.length === 0) {
+    return { removedPhrase: null, drawnPhrases: [] };
+  }
+  const copy = [...store.bingo.drawnPhrases];
+  const removedPhrase = copy.pop() ?? null;
+  store.bingo.drawnPhrases = copy;
+  schedulePersist();
+  return {
+    removedPhrase,
+    drawnPhrases: [...store.bingo.drawnPhrases],
+  };
+}
+
+export function clearLocalBingoDraws(): { drawnPhrases: string[] } {
+  store.bingo.drawnPhrases = [];
+  schedulePersist();
+  return { drawnPhrases: [] };
 }
 
 /* ============================================================================
@@ -2364,3 +2489,609 @@ export function declareCorreioWinner(
   schedulePersist();
   return declaration;
 }
+
+/* ============================================================================
+ * CORRIDA DO ALFABETO — ADEDONHA DE CASA NOVA
+ * ============================================================================ */
+
+let alphabetRoundTimer: NodeJS.Timeout | null = null;
+let alphabetTimerExpiredCallback: (() => void) | null = null;
+
+function clearAlphabetRoundTimer(): void {
+  if (alphabetRoundTimer) {
+    clearTimeout(alphabetRoundTimer);
+    alphabetRoundTimer = null;
+  }
+}
+
+function scheduleAlphabetRoundTimer(): void {
+  clearAlphabetRoundTimer();
+  const round = store.alphabet.currentRound;
+  if (round.status !== 'running' || round.endsAt === null) {
+    return;
+  }
+  const delayMs = round.endsAt - Date.now();
+  if (delayMs <= 0) {
+    round.status = 'closed';
+    round.closedAt = round.endsAt;
+    schedulePersist();
+    if (alphabetTimerExpiredCallback) {
+      alphabetTimerExpiredCallback();
+    }
+    return;
+  }
+  alphabetRoundTimer = setTimeout(() => {
+    alphabetRoundTimer = null;
+    const current = store.alphabet.currentRound;
+    if (current.status === 'running') {
+      current.status = 'closed';
+      current.closedAt = Date.now();
+      schedulePersist();
+      if (alphabetTimerExpiredCallback) {
+        alphabetTimerExpiredCallback();
+      }
+    }
+  }, delayMs);
+}
+
+export function registerAlphabetTimerHandler(onExpired: () => void): void {
+  alphabetTimerExpiredCallback = onExpired;
+  scheduleAlphabetRoundTimer();
+}
+
+function closeAlphabetRoundIfExpired(): boolean {
+  const round = store.alphabet.currentRound;
+  if (round.status === 'running' && round.endsAt !== null && Date.now() >= round.endsAt) {
+    round.status = 'closed';
+    round.closedAt = round.endsAt;
+    clearAlphabetRoundTimer();
+    schedulePersist();
+    return true;
+  }
+  return false;
+}
+
+function getAlphabetCumulativeData(): {
+  cumulativeRanking: AlphabetCumulativeRankingEntry[];
+  publishedRoundsCount: number;
+} {
+  const publishedRounds: AlphabetRound[] = [
+    ...store.alphabet.pastRounds.filter((r) => r.status === 'published'),
+    ...(store.alphabet.currentRound.status === 'published' ? [store.alphabet.currentRound] : []),
+  ];
+
+  const roundRankings: AlphabetRoundRankingEntry[][] = publishedRounds.map((r) => {
+    const output = scoreAlphabetRound({
+      round: r,
+      answers: store.alphabet.answers,
+      participantsById: store.participants,
+    });
+    return output.roundRanking;
+  });
+
+  return {
+    cumulativeRanking: computeCumulativeAlphabetRanking(roundRankings, store.participants),
+    publishedRoundsCount: publishedRounds.length,
+  };
+}
+
+function getRoundProgressStats(round: AlphabetRound) {
+  const roundAnswers = store.alphabet.answers.filter((a) => a.roundNumber === round.roundNumber);
+  const participantsByAnsweredLetters = new Map<string, AlphabetAnswerRecord[]>();
+
+  for (const ans of roundAnswers) {
+    const list = participantsByAnsweredLetters.get(ans.participantId) || [];
+    list.push(ans);
+    participantsByAnsweredLetters.set(ans.participantId, list);
+  }
+
+  const completedPlayers: AlphabetCompletedPlayerInfo[] = [];
+  for (const [pid, list] of participantsByAnsweredLetters.entries()) {
+    const uniqueLetters = new Set(list.map((a) => a.letter));
+    if (round.letters.length > 0 && uniqueLetters.size >= round.letters.length) {
+      const completedAtMs = Math.max(...list.map((a) => a.submittedAtMs));
+      const elapsedMs = round.startedAt !== null ? Math.max(0, completedAtMs - round.startedAt) : 0;
+      completedPlayers.push({
+        participantId: pid,
+        name: store.participants[pid]?.name || 'Convidado',
+        completedAtMs,
+        elapsedMs,
+      });
+    }
+  }
+  completedPlayers.sort((a, b) => a.completedAtMs - b.completedAtMs);
+
+  const letterProgress = round.letters.map((letter) => ({
+    letter,
+    count: roundAnswers.filter((a) => a.letter === letter).length,
+  }));
+
+  return {
+    roundAnswers,
+    participantsWithAnswersCount: participantsByAnsweredLetters.size,
+    completedPlayers,
+    letterProgress,
+  };
+}
+
+export function getPublicAlphabetState(
+  participantId: string | null,
+  connectedParticipantIds: Set<string>,
+): PublicAlphabetState {
+  closeAlphabetRoundIfExpired();
+
+  const round = store.alphabet.currentRound;
+  const now = Date.now();
+  const { roundAnswers, participantsWithAnswersCount, completedPlayers } = getRoundProgressStats(round);
+  const { cumulativeRanking, publishedRoundsCount } = getAlphabetCumulativeData();
+
+  const myAnswers: AlphabetPlayerAnswerPublic[] =
+    participantId && round.status !== 'waiting'
+      ? roundAnswers
+          .filter((a) => a.participantId === participantId)
+          .map((a) => ({
+            id: a.id,
+            letter: a.letter,
+            word: a.word,
+            dictionaryStatus: a.dictionaryStatus,
+            submittedAtMs: a.submittedAtMs,
+          }))
+      : [];
+
+  let letterResults: PublicAlphabetState['letterResults'] = null;
+  let myRoundScore: number | null = null;
+  let myRoundRank: number | null = null;
+  let roundRanking: AlphabetRoundRankingEntry[] | null = null;
+
+  if (round.status === 'published') {
+    const scored = scoreAlphabetRound({
+      round,
+      answers: store.alphabet.answers,
+      participantsById: store.participants,
+    });
+    roundRanking = scored.roundRanking;
+    if (participantId) {
+      letterResults = scored.getPlayerLetterResults(participantId);
+      const myRankEntry = scored.roundRanking.find((r) => r.participantId === participantId) || null;
+      myRoundScore = myRankEntry ? myRankEntry.roundScore : 0;
+      myRoundRank = myRankEntry ? myRankEntry.rank : null;
+    }
+  }
+
+  return {
+    roundNumber: round.roundNumber,
+    status: round.status,
+    durationMinutes: round.durationMinutes,
+    strictMode: store.alphabet.strictMode,
+    // Letters are ONLY revealed once the round leaves 'waiting'
+    letters: round.status === 'waiting' ? [] : [...round.letters],
+    startedAt: round.startedAt,
+    endsAt: round.endsAt,
+    serverNow: now,
+    myAnswers,
+    mySubmittedCount: myAnswers.length,
+    connectedCount: connectedParticipantIds.size,
+    participantsWithAnswersCount,
+    completedPlayersCount: completedPlayers.length,
+    letterResults,
+    myRoundScore,
+    myRoundRank,
+    roundRanking,
+    cumulativeRanking,
+    publishedRoundsCount,
+  };
+}
+
+export function getAdminAlphabetState(connectedParticipantIds: Set<string>): AdminAlphabetState {
+  closeAlphabetRoundIfExpired();
+
+  const round = store.alphabet.currentRound;
+  const { roundAnswers, completedPlayers, letterProgress } = getRoundProgressStats(round);
+  const { cumulativeRanking, publishedRoundsCount } = getAlphabetCumulativeData();
+
+  const scored = scoreAlphabetRound({
+    round,
+    answers: store.alphabet.answers,
+    participantsById: store.participants,
+  });
+
+  return {
+    roundNumber: round.roundNumber,
+    status: round.status,
+    durationMinutes: round.durationMinutes,
+    strictMode: store.alphabet.strictMode,
+    letters: [...round.letters],
+    startedAt: round.startedAt,
+    endsAt: round.endsAt,
+    serverNow: Date.now(),
+    connectedCount: connectedParticipantIds.size,
+    totalAnswersCount: roundAnswers.length,
+    letterProgress,
+    completedPlayers,
+    reviewByLetter: scored.reviewByLetter,
+    merges: round.merges,
+    roundRanking: scored.roundRanking,
+    cumulativeRanking,
+    publishedRoundsCount,
+  };
+}
+
+export function updateAlphabetSettings(input: {
+  strictMode?: boolean;
+  durationMinutes?: number;
+}): void {
+  if (typeof input.strictMode === 'boolean') {
+    store.alphabet.strictMode = input.strictMode;
+  }
+  if (input.durationMinutes !== undefined) {
+    if (store.alphabet.currentRound.status !== 'waiting') {
+      throw new Error('Só é possível alterar a duração enquanto a rodada está aguardando início.');
+    }
+    const mins = Math.round(Number(input.durationMinutes));
+    if (
+      !Number.isFinite(mins) ||
+      mins < ALPHABET_SCORING_CONFIG.minRoundMinutes ||
+      mins > ALPHABET_SCORING_CONFIG.maxRoundMinutes
+    ) {
+      throw new Error(
+        `A duração deve ficar entre ${ALPHABET_SCORING_CONFIG.minRoundMinutes} e ${ALPHABET_SCORING_CONFIG.maxRoundMinutes} minutos.`,
+      );
+    }
+    store.alphabet.currentRound.durationMinutes = mins;
+  }
+  schedulePersist();
+}
+
+export function updateAlphabetRoundLetters(input: {
+  reroll?: boolean;
+  letters?: string[];
+  durationMinutes?: number;
+}): AlphabetRound {
+  const round = store.alphabet.currentRound;
+  if (round.status !== 'waiting') {
+    throw new Error('As letras só podem ser alteradas antes do início da rodada.');
+  }
+
+  if (input.durationMinutes !== undefined) {
+    updateAlphabetSettings({ durationMinutes: input.durationMinutes });
+  }
+
+  if (input.reroll) {
+    const previouslyUsed = store.alphabet.pastRounds.flatMap((r) => r.letters);
+    // Also prefer different letters from the current draft when rerolling if pool allows
+    let nextLetters = drawRoundLetters([...previouslyUsed, ...round.letters]);
+    if (nextLetters.join(',') === round.letters.join(',')) {
+      nextLetters = drawRoundLetters(previouslyUsed);
+    }
+    round.letters = nextLetters;
+    schedulePersist();
+    return round;
+  }
+
+  if (input.letters) {
+    const checked = validateRoundLetters(input.letters);
+    if (!checked.ok) {
+      throw new Error(checked.error || 'Letras inválidas.');
+    }
+    round.letters = checked.letters;
+    schedulePersist();
+  }
+
+  return round;
+}
+
+export function startAlphabetRound(durationMinutes?: number): AlphabetRound {
+  const round = store.alphabet.currentRound;
+  if (round.status !== 'waiting') {
+    throw new Error('A rodada atual já foi iniciada.');
+  }
+
+  if (durationMinutes !== undefined) {
+    updateAlphabetSettings({ durationMinutes });
+  }
+
+  const checked = validateRoundLetters(round.letters);
+  if (!checked.ok) {
+    throw new Error(checked.error || 'Defina 5 letras válidas antes de iniciar.');
+  }
+
+  const now = Date.now();
+  round.letters = checked.letters;
+  round.status = 'running';
+  round.startedAt = now;
+  round.endsAt = now + round.durationMinutes * 60 * 1000;
+  round.closedAt = null;
+  round.publishedAt = null;
+  schedulePersist();
+  scheduleAlphabetRoundTimer();
+  return round;
+}
+
+export function endAlphabetRoundNow(): AlphabetRound {
+  const round = store.alphabet.currentRound;
+  if (round.status !== 'running') {
+    throw new Error('A rodada não está em andamento.');
+  }
+  clearAlphabetRoundTimer();
+  round.status = 'closed';
+  round.closedAt = Date.now();
+  schedulePersist();
+  return round;
+}
+
+export function publishAlphabetRound(): AlphabetRound {
+  closeAlphabetRoundIfExpired();
+  const round = store.alphabet.currentRound;
+  if (round.status === 'waiting' || round.status === 'running') {
+    throw new Error('Encerre a rodada antes de publicar o resultado.');
+  }
+  round.status = 'published';
+  round.publishedAt = Date.now();
+  schedulePersist();
+  return round;
+}
+
+export function nextAlphabetRound(): AlphabetRound {
+  closeAlphabetRoundIfExpired();
+  const current = store.alphabet.currentRound;
+  if (current.status === 'running') {
+    throw new Error('Encerre e publique a rodada atual antes de criar uma nova rodada.');
+  }
+  if (current.status === 'closed') {
+    throw new Error('Publique o resultado da rodada atual antes de iniciar a próxima.');
+  }
+
+  if (current.status === 'published') {
+    store.alphabet.pastRounds.push({
+      ...current,
+      letters: [...current.letters],
+      merges: { ...current.merges },
+    });
+  }
+
+  const previouslyUsed = store.alphabet.pastRounds.flatMap((r) => r.letters);
+  const nextNumber = current.roundNumber + 1;
+
+  store.alphabet.currentRound = {
+    roundNumber: nextNumber,
+    status: 'waiting',
+    durationMinutes: current.durationMinutes,
+    letters: drawRoundLetters(previouslyUsed),
+    startedAt: null,
+    endsAt: null,
+    closedAt: null,
+    publishedAt: null,
+    merges: {},
+  };
+
+  clearAlphabetRoundTimer();
+  schedulePersist();
+  return store.alphabet.currentRound;
+}
+
+export function resetAlphabetGame(): AlphabetRound {
+  clearAlphabetRoundTimer();
+  store.alphabet = {
+    strictMode: false,
+    currentRound: {
+      roundNumber: 1,
+      status: 'waiting',
+      durationMinutes: ALPHABET_SCORING_CONFIG.defaultRoundMinutes,
+      letters: drawRoundLetters([]),
+      startedAt: null,
+      endsAt: null,
+      closedAt: null,
+      publishedAt: null,
+      merges: {},
+    },
+    pastRounds: [],
+    answers: [],
+  };
+  schedulePersist();
+  return store.alphabet.currentRound;
+}
+
+export async function submitAlphabetAnswer(params: {
+  participantId: string;
+  letter: string;
+  word: string;
+  forceUnverified?: boolean;
+}): Promise<
+  | { status: 'saved'; answer: AlphabetAnswerRecord; autoClosed: boolean }
+  | { status: 'already_answered'; answer: AlphabetAnswerRecord; autoClosed: false }
+  | { status: 'needs_confirmation'; dictionaryStatus: AlphabetDictionaryStatus; cleanedWord: string }
+  | { status: 'strict_rejected'; dictionaryStatus: AlphabetDictionaryStatus; cleanedWord: string }
+> {
+  closeAlphabetRoundIfExpired();
+
+  const participant = store.participants[params.participantId];
+  if (!participant) {
+    throw new Error('Identifique-se primeiro para participar da Corrida do Alfabeto.');
+  }
+
+  const round = store.alphabet.currentRound;
+  if (round.status !== 'running') {
+    throw new Error('A rodada não está recebendo respostas no momento.');
+  }
+
+  const cleanLetter = params.letter.trim().toUpperCase();
+  if (!round.letters.includes(cleanLetter)) {
+    throw new Error('Esta letra não faz parte da cartela desta rodada.');
+  }
+
+  // Idempotent guard: 1 answer per player per letter per round
+  const existingBeforeLookup = store.alphabet.answers.find(
+    (a) =>
+      a.roundNumber === round.roundNumber &&
+      a.participantId === params.participantId &&
+      a.letter === cleanLetter,
+  );
+  if (existingBeforeLookup) {
+    return { status: 'already_answered', answer: existingBeforeLookup, autoClosed: false };
+  }
+
+  const validation = validateAlphabetWordInput(cleanLetter, params.word);
+  if (!validation.ok) {
+    throw new Error(validation.error || 'Palavra inválida.');
+  }
+
+  const dictionaryStatus = await checkWord(validation.cleanedWord);
+
+  // Re-check round status & idempotency after async dictionary lookup
+  closeAlphabetRoundIfExpired();
+  if (store.alphabet.currentRound.status !== 'running' || store.alphabet.currentRound.roundNumber !== round.roundNumber) {
+    throw new Error('O tempo da rodada acabou enquanto sua palavra estava sendo conferida.');
+  }
+
+  const existingAfterLookup = store.alphabet.answers.find(
+    (a) =>
+      a.roundNumber === round.roundNumber &&
+      a.participantId === params.participantId &&
+      a.letter === cleanLetter,
+  );
+  if (existingAfterLookup) {
+    return { status: 'already_answered', answer: existingAfterLookup, autoClosed: false };
+  }
+
+  if (dictionaryStatus === 'unverified') {
+    if (store.alphabet.strictMode) {
+      return {
+        status: 'strict_rejected',
+        dictionaryStatus,
+        cleanedWord: validation.cleanedWord,
+      };
+    }
+    if (!params.forceUnverified) {
+      return {
+        status: 'needs_confirmation',
+        dictionaryStatus,
+        cleanedWord: validation.cleanedWord,
+      };
+    }
+  }
+
+  const nowMs = Date.now();
+  const record: AlphabetAnswerRecord = {
+    id: createId(),
+    roundNumber: round.roundNumber,
+    participantId: params.participantId,
+    letter: cleanLetter,
+    word: validation.cleanedWord,
+    normalizedWord: normalizeAlphabetWord(validation.cleanedWord, hasDictionaryWord),
+    dictionaryStatus,
+    adminApproved: dictionaryStatus === 'verified',
+    invalidatedByAdmin: false,
+    submittedAtMs: nowMs,
+  };
+
+  store.alphabet.answers.push(record);
+
+  // Check if all registered participants have submitted all 5 letters
+  let autoClosed = false;
+  const allParticipantIds = Object.keys(store.participants);
+  if (allParticipantIds.length > 0 && round.letters.length > 0) {
+    const roundAnswers = store.alphabet.answers.filter((a) => a.roundNumber === round.roundNumber);
+    const byPid = new Map<string, Set<string>>();
+    for (const ans of roundAnswers) {
+      const set = byPid.get(ans.participantId) || new Set<string>();
+      set.add(ans.letter);
+      byPid.set(ans.participantId, set);
+    }
+    const everyoneCompleted = allParticipantIds.every(
+      (pid) => (byPid.get(pid)?.size ?? 0) >= round.letters.length,
+    );
+    if (everyoneCompleted) {
+      round.status = 'closed';
+      round.closedAt = nowMs;
+      clearAlphabetRoundTimer();
+      autoClosed = true;
+    }
+  }
+
+  schedulePersist();
+  return { status: 'saved', answer: record, autoClosed };
+}
+
+export function reviewAlphabetRoundAction(input: {
+  action: 'approve' | 'invalidate' | 'restore' | 'merge' | 'unmerge';
+  answerId?: string;
+  letter?: string;
+  groupKey?: string;
+  sourceKey?: string;
+  targetKey?: string;
+}): void {
+  closeAlphabetRoundIfExpired();
+  const round = store.alphabet.currentRound;
+  if (round.status === 'waiting') {
+    throw new Error('A rodada ainda não começou.');
+  }
+
+  if (input.action === 'approve' || input.action === 'invalidate' || input.action === 'restore') {
+    const targetAnswers = input.answerId
+      ? store.alphabet.answers.filter(
+          (a) => a.roundNumber === round.roundNumber && a.id === input.answerId,
+        )
+      : input.letter && input.groupKey
+        ? store.alphabet.answers.filter(
+            (a) =>
+              a.roundNumber === round.roundNumber &&
+              a.letter === input.letter &&
+              (round.merges[a.letter]?.[a.normalizedWord] || a.normalizedWord) === input.groupKey,
+          )
+        : [];
+
+    if (targetAnswers.length === 0) {
+      throw new Error('Resposta não encontrada para revisão.');
+    }
+
+    for (const ans of targetAnswers) {
+      if (input.action === 'approve') {
+        ans.adminApproved = true;
+        ans.invalidatedByAdmin = false;
+      } else if (input.action === 'invalidate') {
+        ans.invalidatedByAdmin = true;
+        ans.adminApproved = false;
+      } else {
+        ans.invalidatedByAdmin = false;
+        ans.adminApproved = true;
+      }
+    }
+    schedulePersist();
+    return;
+  }
+
+  if (input.action === 'merge') {
+    const letter = (input.letter || '').trim().toUpperCase();
+    const sourceKey = (input.sourceKey || '').trim();
+    const targetKey = (input.targetKey || '').trim();
+    if (!round.letters.includes(letter) || !sourceKey || !targetKey || sourceKey === targetKey) {
+      throw new Error('Selecione duas palavras diferentes da mesma letra para mesclar.');
+    }
+    if (!round.merges[letter]) {
+      round.merges[letter] = {};
+    }
+    // Flatten transitive merges pointing to sourceKey so there are no cycles
+    for (const [k, v] of Object.entries(round.merges[letter])) {
+      if (v === sourceKey) {
+        round.merges[letter][k] = targetKey;
+      }
+    }
+    round.merges[letter][sourceKey] = targetKey;
+    schedulePersist();
+    return;
+  }
+
+  if (input.action === 'unmerge') {
+    const letter = (input.letter || '').trim().toUpperCase();
+    const sourceKey = (input.sourceKey || '').trim();
+    if (round.merges[letter]) {
+      if (sourceKey) {
+        delete round.merges[letter][sourceKey];
+      } else {
+        delete round.merges[letter];
+      }
+      schedulePersist();
+    }
+  }
+}
+

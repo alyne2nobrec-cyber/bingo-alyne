@@ -14,6 +14,10 @@
           "enum": ["active", "closed"],
           "description": "Whether guests can currently mark cells and claim Bingo."
         },
+        "drawnPhrases": {
+          "type": "array",
+          "description": "Ordered list of Bingo phrases drawn by the organizer in the current round."
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
@@ -24,7 +28,7 @@
     },
     "Participant": {
       "title": "Participant",
-      "description": "A party guest and their unique 5x5 Bingo card for the current round.",
+      "description": "A party guest and their unique 3x3 Bingo card for the current round.",
       "type": "object",
       "properties": {
         "id": {
@@ -53,7 +57,7 @@
         },
         "card": {
           "type": "array",
-          "description": "25 strings representing the 5x5 grid with LIVRE at index 12."
+          "description": "9 strings representing the 3x3 grid with LIVRE at index 4."
         },
         "cardSignature": {
           "type": "string",
@@ -61,7 +65,7 @@
         },
         "marked": {
           "type": "array",
-          "description": "Sorted list of marked cell indices (0..24), always including 12."
+          "description": "Sorted list of marked cell indices (0..8), always including 4."
         },
         "claimStatus": {
           "type": "string",
