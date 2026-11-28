@@ -16,7 +16,7 @@ import {
   type DocumentData,
   type Firestore,
 } from 'firebase/firestore';
-import { syncScrypt } from 'scrypt-js';
+import { syncScrypt } from '../utils/scrypt';
 import { db } from '../firebase';
 import {
   BINGO_PHRASES,
