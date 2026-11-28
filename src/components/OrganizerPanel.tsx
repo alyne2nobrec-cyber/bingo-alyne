@@ -154,7 +154,11 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
           mode: data.mode || (data.configured ? 'claimed' : 'unconfigured'),
         });
       })
-      .catch(() => {});
+      .catch(() => {
+        setAuthError(
+          'Não foi possível conectar ao servidor da API. Recarregue a página ou use o link compartilhado atualizado.',
+        );
+      });
   }, []);
 
   useEffect(() => {
@@ -218,7 +222,7 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
       setPinInput('');
       setPinConfirmInput('');
     } catch {
-      setAuthError('Erro de conexão ao salvar o PIN.');
+      setAuthError('Erro de conexão ao salvar o PIN. Recarregue a página e tente novamente.');
     } finally {
       setAuthLoading(false);
     }
@@ -254,7 +258,9 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
       onAdminTokenChange(data.token);
       setPinInput('');
     } catch {
-      setAuthError('Erro de conexão ao entrar no painel.');
+      setAuthError(
+        'Erro de conexão ao entrar no painel. Recarregue a página ou verifique se o link compartilhado foi republicado.',
+      );
     } finally {
       setAuthLoading(false);
     }
