@@ -19,10 +19,12 @@ import {
   syncParticipantWithServer,
 } from '../services/gamesApi';
 import { MARKABLE_CELLS_COUNT, type PublicGameState, type RecoveryCandidate } from '../shared/bingo';
+import type { PublicGeneralRankingState } from '../shared/games';
 import { RetroBrandMark } from './RetroBrandMark';
 
 interface JoinScreenProps {
   gameState: PublicGameState;
+  generalRankingState: PublicGeneralRankingState;
   onJoinSuccess: (participantId: string) => void;
   onOpenAdmin: () => void;
   onOpenQr: () => void;
@@ -31,6 +33,7 @@ interface JoinScreenProps {
 
 export const JoinScreen: React.FC<JoinScreenProps> = ({
   gameState,
+  generalRankingState,
   onJoinSuccess,
   onOpenAdmin,
   onOpenQr,
@@ -164,7 +167,9 @@ export const JoinScreen: React.FC<JoinScreenProps> = ({
                 {gameState.participantCount}{' '}
                 {gameState.participantCount === 1 ? 'pessoa jogando' : 'pessoas jogando'}
               </span>
-              {gameState.winners.length > 0 && (
+              {(generalRankingState.published ||
+                generalRankingState.winnerDeclaration ||
+                gameState.winners.length > 0) && (
                 <>
                   <span aria-hidden="true">·</span>
                   <button
@@ -173,7 +178,7 @@ export const JoinScreen: React.FC<JoinScreenProps> = ({
                     className="inline-flex items-center gap-1 text-[#D62828] font-bold hover:underline cursor-pointer"
                   >
                     <Trophy className="w-4 h-4" />
-                    <span>Vencedores do Bingo ({gameState.winners.length})</span>
+                    <span>Ranking Geral</span>
                   </button>
                 </>
               )}

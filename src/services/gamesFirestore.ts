@@ -20,14 +20,19 @@ import { syncScrypt } from '../utils/scrypt';
 import { db } from '../firebase';
 import {
   BINGO_PHRASES,
+  countMarkedNonFree,
   getRemainingBingoPhrases,
   normalizeDrawnPhrases,
+  normalizeMarked,
+  type WinnerRecord,
 } from '../shared/bingo';
 import {
   ALPHABET_SCORING_CONFIG,
+  DEFAULT_GENERAL_RANKING_SETTINGS,
   INITIAL_QUIZ_QUESTIONS,
   type AdminAlphabetState,
   type AdminCorreioState,
+  type AdminGeneralRankingState,
   type AdminPhotosState,
   type AdminQuizState,
   type AlphabetAnswerRecord,
@@ -41,12 +46,17 @@ import {
   type CorreioRankingEntry,
   type CorreioSettings,
   type CorreioWinnerDeclaration,
+  type GeneralRankingEntry,
+  type GeneralRankingSettings,
+  type GeneralRankingTieBreakerRule,
+  type GeneralWinnerDeclaration,
   type PhotoCompetitionSettings,
   type PhotoEntryPublic,
   type PhotoRankingEntry,
   type PhotoWinnerDeclaration,
   type PublicAlphabetState,
   type PublicCorreioState,
+  type PublicGeneralRankingState,
   type PublicPhotosState,
   type PublicQuizQuestion,
   type PublicQuizState,
@@ -66,6 +76,12 @@ import {
   validateAlphabetWordInput,
   validateRoundLetters,
 } from '../shared/alphabet';
+import {
+  buildGeneralRankingCsv,
+  computeGeneralRanking,
+  resolveGeneralWinnerDeclaration,
+  sanitizeGeneralRankingSettings,
+} from '../shared/generalRanking';
 import { OperationType, handleFirestoreError } from './bingoFirestore';
 
 export const FIRESTORE_ADMIN_SESSION_TOKEN = 'firestore-admin-session';
@@ -383,6 +399,29 @@ interface AlphabetConfigDoc {
   pastRounds: AlphabetRound[];
 }
 
+interface GeneralRankingConfigDoc {
+  settings: GeneralRankingSettings;
+  winnerDeclaration: GeneralWinnerDeclaration | null;
+  lastUpdatedAt: string;
+}
+
+function createDefaultGeneralRankingDoc(): GeneralRankingConfigDoc {
+  return {
+    settings: sanitizeGeneralRankingSettings(DEFAULT_GENERAL_RANKING_SETTINGS),
+    winnerDeclaration: null,
+    lastUpdatedAt: new Date().toISOString(),
+  };
+}
+
+function mapGeneralRankingDoc(raw?: DocumentData | null): GeneralRankingConfigDoc {
+  if (!raw) return createDefaultGeneralRankingDoc();
+  return {
+    settings: sanitizeGeneralRankingSettings(raw.settings as Partial<GeneralRankingSettings> | undefined),
+    winnerDeclaration: (raw.winnerDeclaration as GeneralWinnerDeclaration | null) ?? null,
+    lastUpdatedAt: timestampToIso(raw.updatedAt),
+  };
+}
+
 const DEFAULT_QUIZ_SETTINGS: QuizSettings = {
   status: 'open',
   timerSeconds: 0,
@@ -458,6 +497,85 @@ function sanitizeQuestionsForFirestore(questions: QuizQuestion[]): Record<string
     }
     return item;
   });
+}
+
+function buildQuizQuestionDocPayload(q: QuizQuestion, order: number): Record<string, unknown> {
+  const item: Record<string, unknown> = {
+    id: q.id,
+    order: Math.trunc(order),
+    prompt: q.prompt.trim().slice(0, 260),
+    options: q.options.map((o) => String(o || '').trim().slice(0, 160)),
+    correctIndex: Math.trunc(q.correctIndex),
+    isExample: Boolean(q.isExample),
+    updatedAt: serverTimestamp(),
+  };
+  if (q.funFact && q.funFact.trim().length > 0) {
+    item.funFact = q.funFact.trim().slice(0, 200);
+  }
+  return item;
+}
+
+function mapQuizQuestionDoc(
+  data: DocumentData,
+): { order: number; question: QuizQuestion } | null {
+  const id = String(data.id || '').trim();
+  const prompt = String(data.prompt || '').trim();
+  const options =
+    Array.isArray(data.options) && data.options.length === 4
+      ? (data.options.map((o: unknown) => String(o || '').trim()) as [
+          string,
+          string,
+          string,
+          string,
+        ])
+      : null;
+  const correctIdx = Number(data.correctIndex);
+  if (
+    id.length < 4 ||
+    prompt.length < 4 ||
+    !options ||
+    options.some((o) => o.length < 1) ||
+    !Number.isInteger(correctIdx) ||
+    correctIdx < 0 ||
+    correctIdx > 3
+  ) {
+    return null;
+  }
+  const order =
+    typeof data.order === 'number' && Number.isInteger(data.order) ? data.order : 9999;
+  const funFact =
+    typeof data.funFact === 'string' && data.funFact.trim() ? data.funFact.trim() : undefined;
+  return {
+    order,
+    question: {
+      id,
+      prompt,
+      options,
+      correctIndex: correctIdx as 0 | 1 | 2 | 3,
+      isExample: Boolean(data.isExample),
+      ...(funFact ? { funFact } : {}),
+    },
+  };
+}
+
+async function syncQuizQuestionsCollectionFirestore(questions: QuizQuestion[]): Promise<void> {
+  const firestore = requireDb();
+  try {
+    const existingSnap = await getDocs(collection(firestore, 'quiz_questions'));
+    const keepIds = new Set(questions.map((q) => q.id));
+    const batch = writeBatch(firestore);
+    questions.slice(0, 100).forEach((q, idx) => {
+      batch.set(doc(firestore, 'quiz_questions', q.id), buildQuizQuestionDocPayload(q, idx));
+    });
+    existingSnap.forEach((docSnap) => {
+      if (!keepIds.has(docSnap.id)) {
+        batch.delete(docSnap.ref);
+      }
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'quiz_questions');
+  }
 }
 
 function sanitizeAlphabetRound(round: AlphabetRound): Record<string, unknown> {
@@ -702,14 +820,39 @@ function mapAlphabetAnswerDoc(data: DocumentData): AlphabetAnswerRecord {
 async function ensureQuizDoc(): Promise<QuizConfigDoc> {
   const firestore = requireDb();
   const ref = doc(firestore, 'games', 'quiz');
-  const snap = await getDoc(ref);
+  let snap;
+  try {
+    snap = await getDoc(ref);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, 'games/quiz');
+  }
   if (snap.exists()) return mapQuizConfigDoc(snap.data());
-  const questions = createDefaultQuizQuestionsClean();
-  await setDoc(ref, {
-    settings: { ...DEFAULT_QUIZ_SETTINGS },
-    questions: sanitizeQuestionsForFirestore(questions),
-    updatedAt: serverTimestamp(),
-  });
+
+  let questions = createDefaultQuizQuestionsClean();
+  try {
+    const qSnap = await getDocs(collection(firestore, 'quiz_questions'));
+    const existingQuestions = qSnap.docs
+      .map((d) => mapQuizQuestionDoc(d.data()))
+      .filter((item): item is { order: number; question: QuizQuestion } => item !== null)
+      .sort((a, b) => a.order - b.order)
+      .map((item) => item.question);
+    if (existingQuestions.length > 0) {
+      questions = existingQuestions;
+    }
+  } catch {
+    // Fall back to default questions if collection is not readable yet
+  }
+
+  try {
+    await setDoc(ref, {
+      settings: { ...DEFAULT_QUIZ_SETTINGS },
+      questions: sanitizeQuestionsForFirestore(questions),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'games/quiz');
+  }
+  await syncQuizQuestionsCollectionFirestore(questions);
   return { settings: { ...DEFAULT_QUIZ_SETTINGS }, questions };
 }
 
@@ -1407,6 +1550,88 @@ function buildAlphabetStates(params: {
   };
 }
 
+function buildGeneralRankingStates(params: {
+  config: GeneralRankingConfigDoc;
+  participantsById: Record<string, { id: string; name: string }>;
+  bingoMarkedCountByPid: Record<string, number>;
+  bingoStatus: 'active' | 'closed';
+  bingoWinners: WinnerRecord[];
+  quizAdmin: AdminQuizState;
+  photosAdmin: AdminPhotosState;
+  correioAdmin: AdminCorreioState;
+  alphabetAdmin: AdminAlphabetState;
+  participantId: string | null;
+}): { publicState: PublicGeneralRankingState; adminState: AdminGeneralRankingState } {
+  const participants = Object.values(params.participantsById).map((p) => ({
+    id: p.id,
+    name: p.name,
+    bingoMarkedCount: params.bingoMarkedCountByPid[p.id] ?? 0,
+  }));
+
+  const computed = computeGeneralRanking({
+    settings: params.config.settings,
+    participants,
+    bingoWinners: params.bingoWinners,
+    quizRanking: params.quizAdmin.ranking,
+    photoRanking: params.photosAdmin.ranking,
+    correioRanking: params.correioAdmin.ranking,
+    alphabetCumulativeRanking: params.alphabetAdmin.cumulativeRanking,
+    gamesStatus: {
+      bingoStatus: params.bingoStatus,
+      quizStatus: params.quizAdmin.settings.status,
+      quizShowRanking: params.quizAdmin.settings.showRanking,
+      photosStatus: params.photosAdmin.settings.status,
+      photosHasWinner: params.photosAdmin.winnerDeclaration !== null,
+      photosShowRanking: params.photosAdmin.settings.showRanking,
+      correioStatus: params.correioAdmin.settings.status,
+      correioHasWinner: params.correioAdmin.winnerDeclaration !== null,
+      correioShowRanking: params.correioAdmin.settings.showRanking,
+      alphabetRoundStatus: params.alphabetAdmin.status,
+      alphabetPublishedRoundsCount: params.alphabetAdmin.publishedRoundsCount,
+    },
+  });
+
+  const winnerDeclaration = params.config.winnerDeclaration;
+  const isVisible = computed.settings.published || winnerDeclaration !== null;
+
+  const activeRanking: GeneralRankingEntry[] | null = !isVisible
+    ? null
+    : winnerDeclaration
+      ? winnerDeclaration.rankingSnapshot
+      : computed.ranking;
+
+  const myEntry =
+    params.participantId && activeRanking
+      ? activeRanking.find((entry) => entry.participantId === params.participantId) ?? null
+      : null;
+
+  return {
+    publicState: {
+      settings: computed.settings,
+      published: computed.settings.published,
+      isPartial: winnerDeclaration ? winnerDeclaration.isPartial : computed.isPartial,
+      hasWinnerDeclaration: winnerDeclaration !== null,
+      games: winnerDeclaration ? winnerDeclaration.gamesSnapshot : computed.games,
+      ranking: activeRanking,
+      myEntry,
+      totalParticipantsCount: participants.length,
+      winnerDeclaration: isVisible ? winnerDeclaration : null,
+      lastUpdatedAt: params.config.lastUpdatedAt,
+    },
+    adminState: {
+      settings: computed.settings,
+      isPartial: computed.isPartial,
+      games: computed.games,
+      ranking: computed.ranking,
+      tiedFirstPlaceIds: computed.tiedFirstPlaceIds,
+      hasAutomaticTieAtFirst: computed.hasAutomaticTieAtFirst,
+      totalParticipantsCount: participants.length,
+      winnerDeclaration,
+      lastUpdatedAt: params.config.lastUpdatedAt,
+    },
+  };
+}
+
 /* ============================================================================
  * READ HELPERS FOR MUTATION RETURN VALUES
  * ============================================================================ */
@@ -1506,6 +1731,10 @@ export interface AllGamesSubscriptionCallbacks {
   onPhotosUpdate: (pub: PublicPhotosState, admin: AdminPhotosState | null) => void;
   onCorreioUpdate: (pub: PublicCorreioState, admin: AdminCorreioState | null) => void;
   onAlphabetUpdate: (pub: PublicAlphabetState, admin: AdminAlphabetState | null) => void;
+  onGeneralRankingUpdate: (
+    pub: PublicGeneralRankingState,
+    admin: AdminGeneralRankingState | null,
+  ) => void;
   onClockOffset: (offsetMs: number) => void;
   onReady: () => void;
   onPermissionDenied: () => void;
@@ -1520,10 +1749,17 @@ export function subscribeAllGamesFirestore(cb: AllGamesSubscriptionCallbacks): (
   const firestore = db;
 
   let participantsById: Record<string, { id: string; name: string }> = {};
+  let bingoMarkedCountByPid: Record<string, number> = {};
+  let bingoStatus: 'active' | 'closed' = 'active';
+  let bingoWinners: WinnerRecord[] = [];
   let quizConfig: QuizConfigDoc = {
     settings: { ...DEFAULT_QUIZ_SETTINGS },
     questions: createDefaultQuizQuestionsClean(),
   };
+  let quizConfigLoaded = false;
+  let quizQuestionDocsLoaded = false;
+  let quizQuestionDocs: QuizQuestion[] = [];
+  let quizQuestionsBackfilled = false;
   let quizEntries: QuizEntryDoc[] = [];
   let photosConfig: PhotosConfigDoc = {
     settings: { ...DEFAULT_PHOTOS_SETTINGS },
@@ -1538,6 +1774,7 @@ export function subscribeAllGamesFirestore(cb: AllGamesSubscriptionCallbacks): (
   let correioMessages: CorreioMessageDoc[] = [];
   let alphabetConfig: AlphabetConfigDoc = createDefaultAlphabetDoc();
   let alphabetAnswers: AlphabetAnswerRecord[] = [];
+  let generalRankingConfig: GeneralRankingConfigDoc = createDefaultGeneralRankingDoc();
   let presenceMap = new Map<string, number>();
 
   let clockOffsetMs = 0;
@@ -1622,6 +1859,52 @@ export function subscribeAllGamesFirestore(cb: AllGamesSubscriptionCallbacks): (
     }
   };
 
+  const emitGeneralRanking = () => {
+    const serverNow = Date.now() + clockOffsetMs;
+    const quizStates = buildQuizStates({
+      config: quizConfig,
+      entries: quizEntries,
+      participantsById,
+      participantId: cb.participantId,
+      connectedCount: getOnlineCount(),
+      nowMs: serverNow,
+    });
+    const photosStates = buildPhotosStates({
+      config: photosConfig,
+      photos: photosList,
+      participantsById,
+      participantId: cb.participantId,
+    });
+    const correioStates = buildCorreioStates({
+      config: correioConfig,
+      messages: correioMessages,
+      participantsById,
+      participantId: cb.participantId,
+    });
+    const alphabetStates = buildAlphabetStates({
+      config: alphabetConfig,
+      answers: alphabetAnswers,
+      participantsById,
+      participantId: cb.participantId,
+      connectedCount: getOnlineCount(),
+      nowMs: serverNow,
+    });
+
+    const { publicState, adminState } = buildGeneralRankingStates({
+      config: generalRankingConfig,
+      participantsById,
+      bingoMarkedCountByPid,
+      bingoStatus,
+      bingoWinners,
+      quizAdmin: quizStates.adminState,
+      photosAdmin: photosStates.adminState,
+      correioAdmin: correioStates.adminState,
+      alphabetAdmin: alphabetStates.adminState,
+      participantId: cb.participantId,
+    });
+    cb.onGeneralRankingUpdate(publicState, cb.isAdmin ? adminState : null);
+  };
+
   const emitAlphabet = () => {
     const serverNow = Date.now() + clockOffsetMs;
     const { publicState, adminState } = buildAlphabetStates({
@@ -1648,29 +1931,33 @@ export function subscribeAllGamesFirestore(cb: AllGamesSubscriptionCallbacks): (
 
   const unsubs: Array<() => void> = [];
 
-  // 1. Participants map (shared across all 4 games)
+  // 1. Participants map (shared across all games)
   unsubs.push(
     onSnapshot(
       collection(firestore, 'participants'),
       (snap) => {
         const map: Record<string, { id: string; name: string }> = {};
+        const markedMap: Record<string, number> = {};
         snap.forEach((d) => {
           const data = d.data();
           const id = String(data.id || d.id);
           map[id] = { id, name: String(data.name || 'Convidado') };
+          markedMap[id] = countMarkedNonFree(normalizeMarked(data.marked));
         });
         participantsById = map;
+        bingoMarkedCountByPid = markedMap;
         emitQuiz();
         emitPhotos();
         emitCorreio();
         emitAlphabet();
+        emitGeneralRanking();
         cb.onReady();
       },
       handleErr(OperationType.LIST, 'participants'),
     ),
   );
 
-  // 2. Quiz config & entries
+  // 2. Quiz config, questions collection & entries
   unsubs.push(
     onSnapshot(
       doc(firestore, 'games', 'quiz'),
@@ -1679,10 +1966,53 @@ export function subscribeAllGamesFirestore(cb: AllGamesSubscriptionCallbacks): (
           ensureQuizDoc().catch(handleErr(OperationType.WRITE, 'games/quiz'));
           return;
         }
+        quizConfigLoaded = true;
         quizConfig = mapQuizConfigDoc(snap.data());
         emitQuiz();
+        emitGeneralRanking();
+        if (
+          !quizQuestionsBackfilled &&
+          quizQuestionDocsLoaded &&
+          quizQuestionDocs.length === 0 &&
+          quizConfig.questions.length > 0
+        ) {
+          quizQuestionsBackfilled = true;
+          syncQuizQuestionsCollectionFirestore(quizConfig.questions).catch(
+            handleErr(OperationType.WRITE, 'quiz_questions'),
+          );
+        }
       },
       handleErr(OperationType.GET, 'games/quiz'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      collection(firestore, 'quiz_questions'),
+      (snap) => {
+        quizQuestionDocsLoaded = true;
+        quizQuestionDocs = snap.docs
+          .map((d) => mapQuizQuestionDoc(d.data()))
+          .filter((item): item is { order: number; question: QuizQuestion } => item !== null)
+          .sort((a, b) => a.order - b.order)
+          .map((item) => item.question);
+        if (
+          !quizQuestionsBackfilled &&
+          quizConfigLoaded &&
+          quizQuestionDocs.length === 0 &&
+          quizConfig.questions.length > 0
+        ) {
+          quizQuestionsBackfilled = true;
+          syncQuizQuestionsCollectionFirestore(quizConfig.questions).catch(
+            handleErr(OperationType.WRITE, 'quiz_questions'),
+          );
+        } else if (quizQuestionDocs.length > 0 && !quizConfigLoaded) {
+          quizConfig = { ...quizConfig, questions: quizQuestionDocs };
+          emitQuiz();
+          emitGeneralRanking();
+        }
+      },
+      handleErr(OperationType.LIST, 'quiz_questions'),
     ),
   );
 
@@ -1692,6 +2022,7 @@ export function subscribeAllGamesFirestore(cb: AllGamesSubscriptionCallbacks): (
       (snap) => {
         quizEntries = snap.docs.map((d) => mapQuizEntryDoc(d.data()));
         emitQuiz();
+        emitGeneralRanking();
       },
       handleErr(OperationType.LIST, 'quiz_entries'),
     ),
@@ -1708,6 +2039,7 @@ export function subscribeAllGamesFirestore(cb: AllGamesSubscriptionCallbacks): (
         }
         photosConfig = mapPhotosConfigDoc(snap.data());
         emitPhotos();
+        emitGeneralRanking();
       },
       handleErr(OperationType.GET, 'games/photos'),
     ),
@@ -1719,6 +2051,7 @@ export function subscribeAllGamesFirestore(cb: AllGamesSubscriptionCallbacks): (
       (snap) => {
         photosList = snap.docs.map((d) => mapPhotoDoc(d.data()));
         emitPhotos();
+        emitGeneralRanking();
       },
       handleErr(OperationType.LIST, 'photos'),
     ),
@@ -1735,6 +2068,7 @@ export function subscribeAllGamesFirestore(cb: AllGamesSubscriptionCallbacks): (
         }
         correioConfig = mapCorreioConfigDoc(snap.data());
         emitCorreio();
+        emitGeneralRanking();
       },
       handleErr(OperationType.GET, 'games/correio'),
     ),
@@ -1746,6 +2080,7 @@ export function subscribeAllGamesFirestore(cb: AllGamesSubscriptionCallbacks): (
       (snap) => {
         correioMessages = snap.docs.map((d) => mapCorreioMessageDoc(d.data()));
         emitCorreio();
+        emitGeneralRanking();
       },
       handleErr(OperationType.LIST, 'correio_messages'),
     ),
@@ -1762,6 +2097,7 @@ export function subscribeAllGamesFirestore(cb: AllGamesSubscriptionCallbacks): (
         }
         alphabetConfig = mapAlphabetConfigDoc(snap.data());
         emitAlphabet();
+        emitGeneralRanking();
       },
       handleErr(OperationType.GET, 'games/alphabet'),
     ),
@@ -1773,8 +2109,63 @@ export function subscribeAllGamesFirestore(cb: AllGamesSubscriptionCallbacks): (
       (snap) => {
         alphabetAnswers = snap.docs.map((d) => mapAlphabetAnswerDoc(d.data()));
         emitAlphabet();
+        emitGeneralRanking();
       },
       handleErr(OperationType.LIST, 'alphabet_answers'),
+    ),
+  );
+
+  // 6. Bingo game/current & winners + Ranking Geral config (leitura apenas para convidados)
+  unsubs.push(
+    onSnapshot(
+      doc(firestore, 'game', 'current'),
+      (snap) => {
+        if (snap.exists()) {
+          bingoStatus = snap.data().status === 'closed' ? 'closed' : 'active';
+          emitGeneralRanking();
+        }
+      },
+      handleErr(OperationType.GET, 'game/current'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      collection(firestore, 'winners'),
+      (snap) => {
+        bingoWinners = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: String(data.id || d.id),
+            roundNumber: Number(data.roundNumber || 1),
+            participantId: String(data.participantId || ''),
+            participantName: String(data.participantName || 'Convidado'),
+            winningLineLabel: String(data.winningLineLabel || ''),
+            winningLineIndices: Array.isArray(data.winningLineIndices)
+              ? data.winningLineIndices.map(Number)
+              : [],
+            card: Array.isArray(data.card) ? data.card.map(String) : [],
+            marked: Array.isArray(data.marked) ? data.marked.map(Number) : [],
+            validatedAt: timestampToIso(data.validatedAt),
+          };
+        });
+        emitGeneralRanking();
+      },
+      handleErr(OperationType.LIST, 'winners'),
+    ),
+  );
+
+  unsubs.push(
+    onSnapshot(
+      doc(firestore, 'games', 'general_ranking'),
+      (snap) => {
+        // Convidados não escrevem neste documento caso ele ainda não exista.
+        generalRankingConfig = snap.exists()
+          ? mapGeneralRankingDoc(snap.data())
+          : createDefaultGeneralRankingDoc();
+        emitGeneralRanking();
+      },
+      handleErr(OperationType.GET, 'games/general_ranking'),
     ),
   );
 
@@ -2075,11 +2466,15 @@ export async function updateQuizSettingsFirestore(input: Partial<QuizSettings>) 
   }
   if (typeof input.showRanking === 'boolean') next.showRanking = input.showRanking;
 
-  await setDoc(doc(firestore, 'games', 'quiz'), {
-    settings: next,
-    questions: sanitizeQuestionsForFirestore(config.questions),
-    updatedAt: serverTimestamp(),
-  });
+  try {
+    await setDoc(doc(firestore, 'games', 'quiz'), {
+      settings: next,
+      questions: sanitizeQuestionsForFirestore(config.questions),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'games/quiz');
+  }
   const states = await loadCurrentQuizStates(null);
   return { settings: next, adminState: states.adminState };
 }
@@ -2112,6 +2507,9 @@ export async function createQuizQuestionFirestore(input: {
 
   const firestore = requireDb();
   const config = await ensureQuizDoc();
+  if (config.questions.length >= 100) {
+    throw new Error('Limite de 100 perguntas no Quiz atingido.');
+  }
   const question: QuizQuestion = {
     id: `q-${createId().slice(0, 8)}`,
     prompt,
@@ -2122,11 +2520,16 @@ export async function createQuizQuestionFirestore(input: {
   };
   const nextQuestions = [...config.questions, question];
 
-  await setDoc(doc(firestore, 'games', 'quiz'), {
-    settings: config.settings,
-    questions: sanitizeQuestionsForFirestore(nextQuestions),
-    updatedAt: serverTimestamp(),
-  });
+  try {
+    await setDoc(doc(firestore, 'games', 'quiz'), {
+      settings: config.settings,
+      questions: sanitizeQuestionsForFirestore(nextQuestions),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'games/quiz');
+  }
+  await syncQuizQuestionsCollectionFirestore(nextQuestions);
   const states = await loadCurrentQuizStates(null);
   return { question, adminState: states.adminState };
 }
@@ -2173,11 +2576,16 @@ export async function updateQuizQuestionFirestore(
   const nextQuestions = [...config.questions];
   nextQuestions[idx] = updated;
 
-  await setDoc(doc(firestore, 'games', 'quiz'), {
-    settings: config.settings,
-    questions: sanitizeQuestionsForFirestore(nextQuestions),
-    updatedAt: serverTimestamp(),
-  });
+  try {
+    await setDoc(doc(firestore, 'games', 'quiz'), {
+      settings: config.settings,
+      questions: sanitizeQuestionsForFirestore(nextQuestions),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'games/quiz');
+  }
+  await syncQuizQuestionsCollectionFirestore(nextQuestions);
   const states = await loadCurrentQuizStates(null);
   return { question: updated, adminState: states.adminState };
 }
@@ -2192,35 +2600,40 @@ export async function deleteQuizQuestionFirestore(questionId: string) {
   if (idx === -1) throw new Error('Pergunta não encontrada.');
 
   const nextQuestions = config.questions.filter((q) => q.id !== questionId);
-  const entriesSnap = await getDocs(collection(firestore, 'quiz_entries'));
-  const batch = writeBatch(firestore);
-  batch.set(doc(firestore, 'games', 'quiz'), {
-    settings: config.settings,
-    questions: sanitizeQuestionsForFirestore(nextQuestions),
-    updatedAt: serverTimestamp(),
-  });
+  try {
+    const entriesSnap = await getDocs(collection(firestore, 'quiz_entries'));
+    const batch = writeBatch(firestore);
+    batch.set(doc(firestore, 'games', 'quiz'), {
+      settings: config.settings,
+      questions: sanitizeQuestionsForFirestore(nextQuestions),
+      updatedAt: serverTimestamp(),
+    });
 
-  entriesSnap.forEach((d) => {
-    const entry = mapQuizEntryDoc(d.data());
-    let dirty = false;
-    if (entry.answers[questionId]) {
-      delete entry.answers[questionId];
-      dirty = true;
-    }
-    if (entry.currentQuestionId === questionId) {
-      entry.currentQuestionId = null;
-      entry.questionStartedAtMs = null;
-      dirty = true;
-    }
-    if (dirty) {
-      batch.set(d.ref, {
-        ...entry,
-        updatedAt: serverTimestamp(),
-      });
-    }
-  });
+    entriesSnap.forEach((d) => {
+      const entry = mapQuizEntryDoc(d.data());
+      let dirty = false;
+      if (entry.answers[questionId]) {
+        delete entry.answers[questionId];
+        dirty = true;
+      }
+      if (entry.currentQuestionId === questionId) {
+        entry.currentQuestionId = null;
+        entry.questionStartedAtMs = null;
+        dirty = true;
+      }
+      if (dirty) {
+        batch.set(d.ref, {
+          ...entry,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
 
-  await batch.commit();
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'games/quiz');
+  }
+  await syncQuizQuestionsCollectionFirestore(nextQuestions);
   const states = await loadCurrentQuizStates(null);
   return { adminState: states.adminState };
 }
@@ -2235,23 +2648,27 @@ export async function controlQuizFirestore(action: 'finish' | 'reopen' | 'reset'
   if (action === 'finish') nextSettings.status = 'closed';
   if (action === 'reopen' || action === 'reset') nextSettings.status = 'open';
 
-  if (action === 'reset') {
-    const entriesSnap = await getDocs(collection(firestore, 'quiz_entries'));
-    const refs = entriesSnap.docs.map((d) => d.ref);
-    for (let i = 0; i < refs.length; i += 400) {
-      const batch = writeBatch(firestore);
-      for (const ref of refs.slice(i, i + 400)) {
-        batch.delete(ref);
+  try {
+    if (action === 'reset') {
+      const entriesSnap = await getDocs(collection(firestore, 'quiz_entries'));
+      const refs = entriesSnap.docs.map((d) => d.ref);
+      for (let i = 0; i < refs.length; i += 400) {
+        const batch = writeBatch(firestore);
+        for (const ref of refs.slice(i, i + 400)) {
+          batch.delete(ref);
+        }
+        await batch.commit();
       }
-      await batch.commit();
     }
-  }
 
-  await setDoc(doc(firestore, 'games', 'quiz'), {
-    settings: nextSettings,
-    questions: sanitizeQuestionsForFirestore(config.questions),
-    updatedAt: serverTimestamp(),
-  });
+    await setDoc(doc(firestore, 'games', 'quiz'), {
+      settings: nextSettings,
+      questions: sanitizeQuestionsForFirestore(config.questions),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'games/quiz');
+  }
   const states = await loadCurrentQuizStates(null);
   return { adminState: states.adminState };
 }
@@ -3426,3 +3843,306 @@ export async function resetAlphabetGameFirestore() {
   const states = await loadCurrentAlphabetStates(null);
   return { adminState: states.adminState };
 }
+
+/* ============================================================================
+ * RANKING GERAL FIRESTORE ACTIONS
+ * ============================================================================ */
+
+async function loadCurrentGeneralRankingBundle(participantId: string | null) {
+  const firestore = requireDb();
+  const nowMs = Date.now();
+  const [
+    generalSnap,
+    participantsSnap,
+    gameSnap,
+    winnersSnap,
+    quizConfig,
+    quizEntriesSnap,
+    photosConfig,
+    photosSnap,
+    correioConfig,
+    correioMsgSnap,
+    alphabetConfig,
+    alphabetAnsSnap,
+    onlineCount,
+  ] = await Promise.all([
+    getDoc(doc(firestore, 'games', 'general_ranking')),
+    getDocs(collection(firestore, 'participants')),
+    getDoc(doc(firestore, 'game', 'current')),
+    getDocs(collection(firestore, 'winners')),
+    ensureQuizDoc(),
+    getDocs(collection(firestore, 'quiz_entries')),
+    ensurePhotosConfigDoc(),
+    getDocs(collection(firestore, 'photos')),
+    ensureCorreioDoc(),
+    getDocs(collection(firestore, 'correio_messages')),
+    ensureAlphabetDoc(),
+    getDocs(collection(firestore, 'alphabet_answers')),
+    getOnlineCountFromPresence(nowMs),
+  ]);
+
+  const participantsById: Record<string, { id: string; name: string }> = {};
+  const bingoMarkedCountByPid: Record<string, number> = {};
+  participantsSnap.forEach((d) => {
+    const data = d.data();
+    const id = String(data.id || d.id);
+    participantsById[id] = { id, name: String(data.name || 'Convidado') };
+    bingoMarkedCountByPid[id] = countMarkedNonFree(normalizeMarked(data.marked));
+  });
+
+  const bingoStatus: 'active' | 'closed' =
+    gameSnap.exists() && gameSnap.data().status === 'closed' ? 'closed' : 'active';
+
+  const bingoWinners: WinnerRecord[] = winnersSnap.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: String(data.id || d.id),
+      roundNumber: Number(data.roundNumber || 1),
+      participantId: String(data.participantId || ''),
+      participantName: String(data.participantName || 'Convidado'),
+      winningLineLabel: String(data.winningLineLabel || ''),
+      winningLineIndices: Array.isArray(data.winningLineIndices)
+        ? data.winningLineIndices.map(Number)
+        : [],
+      card: Array.isArray(data.card) ? data.card.map(String) : [],
+      marked: Array.isArray(data.marked) ? data.marked.map(Number) : [],
+      validatedAt: timestampToIso(data.validatedAt),
+    };
+  });
+
+  const quizStates = buildQuizStates({
+    config: quizConfig,
+    entries: quizEntriesSnap.docs.map((d) => mapQuizEntryDoc(d.data())),
+    participantsById,
+    participantId,
+    connectedCount: Math.max(onlineCount, Object.keys(participantsById).length > 0 ? 1 : 0),
+    nowMs,
+  });
+
+  const photosStates = buildPhotosStates({
+    config: photosConfig,
+    photos: photosSnap.docs.map((d) => mapPhotoDoc(d.data())),
+    participantsById,
+    participantId,
+  });
+
+  const correioStates = buildCorreioStates({
+    config: correioConfig,
+    messages: correioMsgSnap.docs.map((d) => mapCorreioMessageDoc(d.data())),
+    participantsById,
+    participantId,
+  });
+
+  const alphabetStates = buildAlphabetStates({
+    config: alphabetConfig,
+    answers: alphabetAnsSnap.docs.map((d) => mapAlphabetAnswerDoc(d.data())),
+    participantsById,
+    participantId,
+    connectedCount: onlineCount,
+    nowMs,
+  });
+
+  const config = generalSnap.exists()
+    ? mapGeneralRankingDoc(generalSnap.data())
+    : createDefaultGeneralRankingDoc();
+
+  const states = buildGeneralRankingStates({
+    config,
+    participantsById,
+    bingoMarkedCountByPid,
+    bingoStatus,
+    bingoWinners,
+    quizAdmin: quizStates.adminState,
+    photosAdmin: photosStates.adminState,
+    correioAdmin: correioStates.adminState,
+    alphabetAdmin: alphabetStates.adminState,
+    participantId,
+  });
+
+  return {
+    config,
+    participantsById,
+    bingoMarkedCountByPid,
+    bingoStatus,
+    bingoWinners,
+    quizAdmin: quizStates.adminState,
+    photosAdmin: photosStates.adminState,
+    correioAdmin: correioStates.adminState,
+    alphabetAdmin: alphabetStates.adminState,
+    ...states,
+  };
+}
+
+function sanitizeSettingsForFirestoreWrite(settings: GeneralRankingSettings): GeneralRankingSettings {
+  const clean = sanitizeGeneralRankingSettings(settings);
+  return {
+    method: clean.method,
+    weights: {
+      bingo: Number(clean.weights.bingo),
+      quiz: Number(clean.weights.quiz),
+      photos: Number(clean.weights.photos),
+      correio: Number(clean.weights.correio),
+      alphabet: Number(clean.weights.alphabet),
+    },
+    bingoPointsPerWin: Math.trunc(clean.bingoPointsPerWin),
+    published: Boolean(clean.published),
+    includedGames: {
+      bingo: Boolean(clean.includedGames.bingo),
+      quiz: Boolean(clean.includedGames.quiz),
+      photos: Boolean(clean.includedGames.photos),
+      correio: Boolean(clean.includedGames.correio),
+      alphabet: Boolean(clean.includedGames.alphabet),
+    },
+  };
+}
+
+export async function fetchAdminGeneralRankingFirestore(): Promise<AdminGeneralRankingState> {
+  const bundle = await loadCurrentGeneralRankingBundle(null);
+  return bundle.adminState;
+}
+
+export async function updateGeneralRankingSettingsFirestore(
+  input: Partial<GeneralRankingSettings>,
+): Promise<{ adminState: AdminGeneralRankingState }> {
+  const firestore = requireDb();
+  const bundle = await loadCurrentGeneralRankingBundle(null);
+  const current = bundle.config.settings;
+  const nextSettings = sanitizeSettingsForFirestoreWrite({
+    method: input.method ?? current.method,
+    bingoPointsPerWin:
+      input.bingoPointsPerWin !== undefined
+        ? input.bingoPointsPerWin
+        : current.bingoPointsPerWin,
+    published: input.published !== undefined ? input.published : current.published,
+    weights: {
+      ...current.weights,
+      ...(input.weights || {}),
+    },
+    includedGames: {
+      ...current.includedGames,
+      ...(input.includedGames || {}),
+    },
+  });
+
+  await setDoc(doc(firestore, 'games', 'general_ranking'), {
+    settings: nextSettings,
+    winnerDeclaration: bundle.config.winnerDeclaration,
+    updatedAt: serverTimestamp(),
+  });
+  const after = await loadCurrentGeneralRankingBundle(null);
+  return { adminState: after.adminState };
+}
+
+export async function publishGeneralRankingFirestore(
+  published: boolean,
+): Promise<{ adminState: AdminGeneralRankingState }> {
+  const firestore = requireDb();
+  const bundle = await loadCurrentGeneralRankingBundle(null);
+  const nextSettings = sanitizeSettingsForFirestoreWrite({
+    ...bundle.config.settings,
+    published: Boolean(published),
+  });
+
+  await setDoc(doc(firestore, 'games', 'general_ranking'), {
+    settings: nextSettings,
+    winnerDeclaration: bundle.config.winnerDeclaration,
+    updatedAt: serverTimestamp(),
+  });
+  const after = await loadCurrentGeneralRankingBundle(null);
+  return { adminState: after.adminState };
+}
+
+export async function declareGeneralWinnerFirestore(
+  tieBreakerRule: GeneralRankingTieBreakerRule,
+  manualParticipantIds?: string[],
+): Promise<{ declaration: GeneralWinnerDeclaration; adminState: AdminGeneralRankingState }> {
+  const firestore = requireDb();
+  const bundle = await loadCurrentGeneralRankingBundle(null);
+  const participants = Object.values(bundle.participantsById).map((p) => ({
+    id: p.id,
+    name: p.name,
+    bingoMarkedCount: bundle.bingoMarkedCountByPid[p.id] ?? 0,
+  }));
+
+  const computed = computeGeneralRanking({
+    settings: bundle.config.settings,
+    participants,
+    bingoWinners: bundle.bingoWinners,
+    quizRanking: bundle.quizAdmin.ranking,
+    photoRanking: bundle.photosAdmin.ranking,
+    correioRanking: bundle.correioAdmin.ranking,
+    alphabetCumulativeRanking: bundle.alphabetAdmin.cumulativeRanking,
+    gamesStatus: {
+      bingoStatus: bundle.bingoStatus,
+      quizStatus: bundle.quizAdmin.settings.status,
+      quizShowRanking: bundle.quizAdmin.settings.showRanking,
+      photosStatus: bundle.photosAdmin.settings.status,
+      photosHasWinner: bundle.photosAdmin.winnerDeclaration !== null,
+      photosShowRanking: bundle.photosAdmin.settings.showRanking,
+      correioStatus: bundle.correioAdmin.settings.status,
+      correioHasWinner: bundle.correioAdmin.winnerDeclaration !== null,
+      correioShowRanking: bundle.correioAdmin.settings.showRanking,
+      alphabetRoundStatus: bundle.alphabetAdmin.status,
+      alphabetPublishedRoundsCount: bundle.alphabetAdmin.publishedRoundsCount,
+    },
+  });
+
+  const declaration = resolveGeneralWinnerDeclaration({
+    computed,
+    tieBreakerRule,
+    manualParticipantIds,
+  });
+
+  const nextSettings = sanitizeSettingsForFirestoreWrite({
+    ...bundle.config.settings,
+    published: true,
+  });
+
+  await setDoc(doc(firestore, 'games', 'general_ranking'), {
+    settings: nextSettings,
+    winnerDeclaration: JSON.parse(JSON.stringify(declaration)) as GeneralWinnerDeclaration,
+    updatedAt: serverTimestamp(),
+  });
+
+  const after = await loadCurrentGeneralRankingBundle(null);
+  return { declaration, adminState: after.adminState };
+}
+
+export async function reopenGeneralRankingFirestore(): Promise<{
+  adminState: AdminGeneralRankingState;
+}> {
+  const firestore = requireDb();
+  const bundle = await loadCurrentGeneralRankingBundle(null);
+  const nextSettings = sanitizeSettingsForFirestoreWrite(bundle.config.settings);
+
+  await setDoc(doc(firestore, 'games', 'general_ranking'), {
+    settings: nextSettings,
+    winnerDeclaration: null,
+    updatedAt: serverTimestamp(),
+  });
+
+  const after = await loadCurrentGeneralRankingBundle(null);
+  return { adminState: after.adminState };
+}
+
+export async function exportGeneralRankingFirestore() {
+  const bundle = await loadCurrentGeneralRankingBundle(null);
+  const adminState = bundle.adminState;
+  const rankingToExport = adminState.winnerDeclaration
+    ? adminState.winnerDeclaration.rankingSnapshot
+    : adminState.ranking;
+  const gamesToExport = adminState.winnerDeclaration
+    ? adminState.winnerDeclaration.gamesSnapshot
+    : adminState.games;
+  const csv = buildGeneralRankingCsv(rankingToExport, gamesToExport);
+  const exportedAt = new Date().toISOString();
+  return {
+    filename: `ranking-geral-alyne-games-${Date.now()}.csv`,
+    csv,
+    exportedAt,
+    settings: adminState.settings,
+    ranking: rankingToExport,
+    winnerDeclaration: adminState.winnerDeclaration,
+  };
+}
+

@@ -1,4 +1,4 @@
-export type GameModuleId = 'hub' | 'bingo' | 'quiz' | 'photos' | 'correio' | 'alphabet';
+export type GameModuleId = 'hub' | 'bingo' | 'quiz' | 'photos' | 'correio' | 'alphabet' | 'ranking';
 
 export interface SharedParticipant {
   id: string;
@@ -605,5 +605,129 @@ export interface AlphabetAiSuggestion {
   word: string;
   isHouseholdItem: boolean;
   reason: string;
+}
+
+/* ============================================================================
+ * RANKING GERAL — PLACAR CONSOLIDADO DA FESTA
+ * ============================================================================ */
+
+export type GeneralRankingGameKey = 'bingo' | 'quiz' | 'photos' | 'correio' | 'alphabet';
+
+export const GENERAL_RANKING_GAME_KEYS: GeneralRankingGameKey[] = [
+  'bingo',
+  'quiz',
+  'photos',
+  'correio',
+  'alphabet',
+];
+
+export const GENERAL_RANKING_GAME_LABELS: Record<GeneralRankingGameKey, string> = {
+  bingo: 'Bingo da Alyne',
+  quiz: 'Quiz',
+  photos: 'Click & Awards',
+  correio: 'Correio Elegante',
+  alphabet: 'Corrida do Alfabeto',
+};
+
+export type GeneralRankingMethod = 'normalized' | 'placement';
+
+export type GeneralRankingTieBreakerRule = 'auto' | 'none' | 'manual';
+
+export interface GeneralRankingSettings {
+  method: GeneralRankingMethod;
+  weights: Record<GeneralRankingGameKey, number>;
+  bingoPointsPerWin: number;
+  published: boolean;
+  includedGames: Record<GeneralRankingGameKey, boolean>;
+}
+
+export const DEFAULT_GENERAL_RANKING_SETTINGS: GeneralRankingSettings = {
+  method: 'normalized',
+  weights: {
+    bingo: 1,
+    quiz: 1,
+    photos: 1,
+    correio: 1,
+    alphabet: 1,
+  },
+  bingoPointsPerWin: 100,
+  published: false,
+  includedGames: {
+    bingo: true,
+    quiz: true,
+    photos: true,
+    correio: true,
+    alphabet: true,
+  },
+};
+
+export interface GeneralRankingGameBreakdown {
+  raw: number;
+  points: number;
+  basePoints: number;
+  gameRank: number | null;
+  participated: boolean;
+}
+
+export interface GeneralRankingEntry {
+  rank: number;
+  participantId: string;
+  name: string;
+  perGame: Record<GeneralRankingGameKey, GeneralRankingGameBreakdown>;
+  total: number;
+  firstPlaces: number;
+  podiums: number;
+  highestWeightNormalizedScore: number;
+}
+
+export interface GeneralRankingGameStatus {
+  key: GeneralRankingGameKey;
+  label: string;
+  status: 'in_progress' | 'finished';
+  statusLabel: string;
+  rankingVisibleToPlayers: boolean;
+  weight: number;
+  included: boolean;
+  maxRawScore: number;
+  participantsWithScoreCount: number;
+}
+
+export interface GeneralWinnerDeclaration {
+  isTie: boolean;
+  tieBreakerRule: GeneralRankingTieBreakerRule;
+  winners: GeneralRankingEntry[];
+  declaredAt: string;
+  method: GeneralRankingMethod;
+  weights: Record<GeneralRankingGameKey, number>;
+  bingoPointsPerWin: number;
+  includedGames: Record<GeneralRankingGameKey, boolean>;
+  isPartial: boolean;
+  gamesSnapshot: GeneralRankingGameStatus[];
+  rankingSnapshot: GeneralRankingEntry[];
+}
+
+export interface PublicGeneralRankingState {
+  settings: GeneralRankingSettings;
+  published: boolean;
+  isPartial: boolean;
+  hasWinnerDeclaration: boolean;
+  games: GeneralRankingGameStatus[];
+  ranking: GeneralRankingEntry[] | null;
+  myEntry: GeneralRankingEntry | null;
+  totalParticipantsCount: number;
+  winnerDeclaration: GeneralWinnerDeclaration | null;
+  lastUpdatedAt: string;
+}
+
+export interface AdminGeneralRankingState {
+  settings: GeneralRankingSettings;
+  isPartial: boolean;
+  games: GeneralRankingGameStatus[];
+  ranking: GeneralRankingEntry[];
+  tiedFirstPlaceIds: string[];
+  hasAutomaticTieAtFirst: boolean;
+  totalParticipantsCount: number;
+  winnerDeclaration: GeneralWinnerDeclaration | null;
+  lastUpdatedAt: string;
 }
 

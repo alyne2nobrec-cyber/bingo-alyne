@@ -248,6 +248,54 @@
       },
       "required": ["settings", "questions", "updatedAt"]
     },
+    "QuizQuestion": {
+      "title": "QuizQuestion",
+      "description": "Individual Quiz question document stored in Firebase Firestore.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "order": {
+          "type": "integer"
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 260
+        },
+        "options": {
+          "type": "array",
+          "description": "Four answer choices (A, B, C, D)."
+        },
+        "correctIndex": {
+          "type": "integer"
+        },
+        "isExample": {
+          "type": "boolean"
+        },
+        "funFact": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "order",
+        "prompt",
+        "options",
+        "correctIndex",
+        "isExample",
+        "updatedAt"
+      ]
+    },
     "QuizEntry": {
       "title": "QuizEntry",
       "description": "Individual participant Quiz progress and submitted answers.",
@@ -362,6 +410,17 @@
         "lastSeenAt": { "type": "string", "format": "date-time" }
       },
       "required": ["participantId", "lastSeenAt"]
+    },
+    "GeneralRankingState": {
+      "title": "GeneralRankingState",
+      "description": "Ranking Geral settings, weights, publish state, and immutable general winner declaration.",
+      "type": "object",
+      "properties": {
+        "settings": { "type": "object" },
+        "winnerDeclaration": { "type": ["object", "null"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["settings", "winnerDeclaration", "updatedAt"]
     }
   },
   "firestore": {
@@ -388,6 +447,10 @@
     "/games/quiz": {
       "schema": { "$ref": "#/entities/QuizState" },
       "description": "Singleton document with Quiz settings and questions."
+    },
+    "/quiz_questions/{questionId}": {
+      "schema": { "$ref": "#/entities/QuizQuestion" },
+      "description": "Individual Quiz questions synchronized with /games/quiz."
     },
     "/quiz_entries/{participantId}": {
       "schema": { "$ref": "#/entities/QuizEntry" },
@@ -416,6 +479,10 @@
     "/alphabet_presence/{participantId}": {
       "schema": { "$ref": "#/entities/AlphabetPresence" },
       "description": "Presence heartbeat documents for online guest count."
+    },
+    "/games/general_ranking": {
+      "schema": { "$ref": "#/entities/GeneralRankingState" },
+      "description": "Singleton document holding Ranking Geral weights, method, publish flag, and winner snapshot."
     }
   }
 }

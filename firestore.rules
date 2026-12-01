@@ -132,6 +132,24 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    function isValidQuizQuestion(data) {
+      return data.keys().hasAll(['id', 'order', 'prompt', 'options', 'correctIndex', 'isExample', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'order', 'prompt', 'options', 'correctIndex', 'isExample', 'funFact', 'updatedAt'])
+        && isValidId(data.id)
+        && data.order is int && data.order >= 0 && data.order <= 500
+        && data.prompt is string && data.prompt.size() >= 4 && data.prompt.size() <= 260
+        && data.options is list
+        && data.options.size() == 4
+        && data.options[0] is string && data.options[0].size() >= 1 && data.options[0].size() <= 160
+        && data.options[1] is string && data.options[1].size() >= 1 && data.options[1].size() <= 160
+        && data.options[2] is string && data.options[2].size() >= 1 && data.options[2].size() <= 160
+        && data.options[3] is string && data.options[3].size() >= 1 && data.options[3].size() <= 160
+        && data.correctIndex is int && data.correctIndex >= 0 && data.correctIndex <= 3
+        && data.isExample is bool
+        && (!('funFact' in data) || data.funFact == null || (data.funFact is string && data.funFact.size() <= 200))
+        && data.updatedAt == request.time;
+    }
+
     function isValidQuizEntry(data) {
       return data.keys().hasAll([
           'participantId', 'started', 'currentQuestionId',
@@ -233,6 +251,41 @@ service cloud.firestore {
         && data.updatedAt == request.time;
     }
 
+    // Convidados nunca escrevem em /games/general_ranking; apenas o organizador cria ou atualiza este documento.
+    function isValidGeneralRankingDoc(data) {
+      return data.keys().hasAll(['settings', 'winnerDeclaration', 'updatedAt'])
+        && data.keys().hasOnly(['settings', 'winnerDeclaration', 'updatedAt'])
+        && data.settings is map
+        && data.settings.keys().hasAll(['method', 'weights', 'bingoPointsPerWin', 'published', 'includedGames'])
+        && data.settings.keys().hasOnly(['method', 'weights', 'bingoPointsPerWin', 'published', 'includedGames'])
+        && data.settings.method in ['normalized', 'placement']
+        && data.settings.weights is map
+        && data.settings.weights.keys().hasAll(['bingo', 'quiz', 'photos', 'correio', 'alphabet'])
+        && data.settings.weights.keys().hasOnly(['bingo', 'quiz', 'photos', 'correio', 'alphabet'])
+        && data.settings.weights.bingo is number && data.settings.weights.bingo >= 0 && data.settings.weights.bingo <= 3
+        && data.settings.weights.quiz is number && data.settings.weights.quiz >= 0 && data.settings.weights.quiz <= 3
+        && data.settings.weights.photos is number && data.settings.weights.photos >= 0 && data.settings.weights.photos <= 3
+        && data.settings.weights.correio is number && data.settings.weights.correio >= 0 && data.settings.weights.correio <= 3
+        && data.settings.weights.alphabet is number && data.settings.weights.alphabet >= 0 && data.settings.weights.alphabet <= 3
+        && data.settings.bingoPointsPerWin is int
+        && data.settings.bingoPointsPerWin >= 0
+        && data.settings.bingoPointsPerWin <= 10000
+        && data.settings.published is bool
+        && data.settings.includedGames is map
+        && data.settings.includedGames.keys().hasAll(['bingo', 'quiz', 'photos', 'correio', 'alphabet'])
+        && data.settings.includedGames.keys().hasOnly(['bingo', 'quiz', 'photos', 'correio', 'alphabet'])
+        && data.settings.includedGames.bingo is bool
+        && data.settings.includedGames.quiz is bool
+        && data.settings.includedGames.photos is bool
+        && data.settings.includedGames.correio is bool
+        && data.settings.includedGames.alphabet is bool
+        && (data.winnerDeclaration == null || (
+          data.winnerDeclaration is map
+          && data.winnerDeclaration.keys().hasAll(['isTie', 'tieBreakerRule', 'winners', 'declaredAt'])
+        ))
+        && data.updatedAt == request.time;
+    }
+
     // Connection test helper
     match /test/connection {
       allow get: if true;
@@ -318,6 +371,18 @@ service cloud.firestore {
       allow create, update: if isValidQuizDoc(incoming());
     }
 
+    match /quiz_questions/{questionId} {
+      allow get: if isValidId(questionId);
+      allow list: if true;
+      allow create: if isValidId(questionId)
+        && incoming().id == questionId
+        && isValidQuizQuestion(incoming());
+      allow update: if isValidId(questionId)
+        && incoming().id == existing().id
+        && isValidQuizQuestion(incoming());
+      allow delete: if isValidId(questionId);
+    }
+
     match /quiz_entries/{participantId} {
       allow get: if isValidId(participantId);
       allow list: if true;
@@ -386,6 +451,12 @@ service cloud.firestore {
         && incoming().participantId == participantId
         && incoming().lastSeenAt == request.time;
       allow delete: if isValidId(participantId);
+    }
+
+    // Ranking Geral (configurações de consolidação e declaração do vencedor geral)
+    match /games/general_ranking {
+      allow get: if true;
+      allow create, update: if isValidGeneralRankingDoc(incoming());
     }
   }
 }

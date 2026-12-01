@@ -7,7 +7,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
-} from 'firebase/firestore';
+} from 'firebase/firestore/lite';
 import { serverDb } from './firebaseClient.ts';
 
 export interface IndexedPhotoDoc {

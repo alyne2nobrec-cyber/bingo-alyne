@@ -3,19 +3,28 @@ import { isFirebaseConfigured } from '../firebase';
 import type { GameStatus, Participant, PublicGameState, RecoveryCandidate } from '../shared/bingo';
 import {
   ALPHABET_SCORING_CONFIG,
+  DEFAULT_GENERAL_RANKING_SETTINGS,
+  GENERAL_RANKING_GAME_KEYS,
+  GENERAL_RANKING_GAME_LABELS,
   type AdminAlphabetState,
   type AdminCorreioState,
+  type AdminGeneralRankingState,
   type AdminPhotosState,
   type AdminQuizState,
   type AlphabetAiSuggestion,
   type AlphabetPlayerAnswerPublic,
   type CorreioSettings,
   type CorreioWinnerDeclaration,
+  type GeneralRankingEntry,
+  type GeneralRankingSettings,
+  type GeneralRankingTieBreakerRule,
+  type GeneralWinnerDeclaration,
   type PhotoCompetitionSettings,
   type PhotoEntryPublic,
   type PhotoWinnerDeclaration,
   type PublicAlphabetState,
   type PublicCorreioState,
+  type PublicGeneralRankingState,
   type PublicPhotosState,
   type PublicQuizState,
   type QuizQuestion,
@@ -28,6 +37,7 @@ import {
   controlQuizFirestore,
   createQuizQuestionFirestore,
   declareCorreioWinnerFirestore,
+  declareGeneralWinnerFirestore,
   declarePhotoWinnerFirestore,
   deleteCorreioAdminFirestore,
   deleteCorreioMessageFirestore,
@@ -38,14 +48,18 @@ import {
   editPhotoFirestore,
   endAlphabetRoundFirestore,
   exportCorreioResultsFirestore,
+  exportGeneralRankingFirestore,
   exportPhotosResultsFirestore,
   fetchAdminAlphabetFirestore,
   fetchAdminCorreioFirestore,
+  fetchAdminGeneralRankingFirestore,
   fetchAdminPhotosFirestore,
   fetchAdminQuizFirestore,
   nextAlphabetRoundFirestore,
   nextQuizQuestionFirestore,
   publishAlphabetRoundFirestore,
+  publishGeneralRankingFirestore,
+  reopenGeneralRankingFirestore,
   resetAlphabetGameFirestore,
   reviewAlphabetRoundFirestore,
   startAlphabetRoundFirestore,
@@ -57,6 +71,7 @@ import {
   updateAlphabetLettersFirestore,
   updateAlphabetSettingsFirestore,
   updateCorreioSettingsFirestore,
+  updateGeneralRankingSettingsFirestore,
   updatePhotoSettingsFirestore,
   updateQuizQuestionFirestore,
   updateQuizSettingsFirestore,
@@ -625,6 +640,86 @@ export async function suggestAlphabetAiReviewApi(token: string) {
 }
 
 /* ============================================================================
+ * RANKING GERAL API (FIRESTORE + SERVER FALLBACK)
+ * ============================================================================ */
+
+export async function fetchAdminGeneralRankingApi(
+  token: string,
+): Promise<AdminGeneralRankingState> {
+  if (isFirebaseConfigured) return fetchAdminGeneralRankingFirestore();
+  return apiJson<AdminGeneralRankingState>('/api/admin/general-ranking/state', {
+    headers: adminHeaders(token),
+  });
+}
+
+export async function updateGeneralRankingSettingsApi(
+  token: string,
+  settings: Partial<GeneralRankingSettings>,
+): Promise<{ adminState: AdminGeneralRankingState }> {
+  if (isFirebaseConfigured) return updateGeneralRankingSettingsFirestore(settings);
+  return apiJson<{ adminState: AdminGeneralRankingState }>('/api/admin/general-ranking/settings', {
+    method: 'PUT',
+    headers: adminHeaders(token),
+    body: JSON.stringify(settings),
+  });
+}
+
+export async function publishGeneralRankingApi(
+  token: string,
+  published: boolean,
+): Promise<{ adminState: AdminGeneralRankingState }> {
+  if (isFirebaseConfigured) return publishGeneralRankingFirestore(published);
+  return apiJson<{ adminState: AdminGeneralRankingState }>('/api/admin/general-ranking/publish', {
+    method: 'POST',
+    headers: adminHeaders(token),
+    body: JSON.stringify({ published }),
+  });
+}
+
+export async function declareGeneralWinnerApi(
+  token: string,
+  tieBreakerRule: GeneralRankingTieBreakerRule,
+  manualParticipantIds?: string[],
+): Promise<{ declaration: GeneralWinnerDeclaration; adminState: AdminGeneralRankingState }> {
+  if (isFirebaseConfigured) {
+    return declareGeneralWinnerFirestore(tieBreakerRule, manualParticipantIds);
+  }
+  return apiJson<{ declaration: GeneralWinnerDeclaration; adminState: AdminGeneralRankingState }>(
+    '/api/admin/general-ranking/declare-winner',
+    {
+      method: 'POST',
+      headers: adminHeaders(token),
+      body: JSON.stringify({ tieBreakerRule, manualParticipantIds }),
+    },
+  );
+}
+
+export async function reopenGeneralRankingApi(
+  token: string,
+): Promise<{ adminState: AdminGeneralRankingState }> {
+  if (isFirebaseConfigured) return reopenGeneralRankingFirestore();
+  return apiJson<{ adminState: AdminGeneralRankingState }>('/api/admin/general-ranking/reopen', {
+    method: 'POST',
+    headers: adminHeaders(token),
+    body: JSON.stringify({}),
+  });
+}
+
+export async function exportGeneralRankingApi(token: string): Promise<{
+  filename: string;
+  csv: string;
+  exportedAt: string;
+  settings: GeneralRankingSettings;
+  ranking: GeneralRankingEntry[];
+  winnerDeclaration: GeneralWinnerDeclaration | null;
+}> {
+  if (isFirebaseConfigured) return exportGeneralRankingFirestore();
+  return apiJson('/api/admin/general-ranking/export', {
+    headers: adminHeaders(token),
+  });
+}
+
+/* ============================================================================
  * REAL-TIME HOOK (FIRESTORE PRIMARY + WEBSOCKET/HTTP FALLBACK)
  * ============================================================================ */
 
@@ -713,6 +808,29 @@ const INITIAL_ALPHABET_STATE: PublicAlphabetState = {
   publishedRoundsCount: 0,
 };
 
+const INITIAL_GENERAL_RANKING_STATE: PublicGeneralRankingState = {
+  settings: DEFAULT_GENERAL_RANKING_SETTINGS,
+  published: false,
+  isPartial: true,
+  hasWinnerDeclaration: false,
+  games: GENERAL_RANKING_GAME_KEYS.map((key) => ({
+    key,
+    label: GENERAL_RANKING_GAME_LABELS[key],
+    status: 'in_progress',
+    statusLabel: 'Em andamento',
+    rankingVisibleToPlayers: key === 'bingo' || key === 'quiz' || key === 'photos' || key === 'correio',
+    weight: DEFAULT_GENERAL_RANKING_SETTINGS.weights[key],
+    included: DEFAULT_GENERAL_RANKING_SETTINGS.includedGames[key],
+    maxRawScore: 0,
+    participantsWithScoreCount: 0,
+  })),
+  ranking: null,
+  myEntry: null,
+  totalParticipantsCount: 0,
+  winnerDeclaration: null,
+  lastUpdatedAt: new Date(0).toISOString(),
+};
+
 export interface LocalBingoRealtimeState {
   gameState: PublicGameState;
   participant: Participant | null;
@@ -733,6 +851,10 @@ export function useAlyneRealtime(
   const [adminCorreioState, setAdminCorreioState] = useState<AdminCorreioState | null>(null);
   const [alphabetState, setAlphabetState] = useState<PublicAlphabetState>(INITIAL_ALPHABET_STATE);
   const [adminAlphabetState, setAdminAlphabetState] = useState<AdminAlphabetState | null>(null);
+  const [generalRankingState, setGeneralRankingState] =
+    useState<PublicGeneralRankingState>(INITIAL_GENERAL_RANKING_STATE);
+  const [adminGeneralRankingState, setAdminGeneralRankingState] =
+    useState<AdminGeneralRankingState | null>(null);
   const [localBingo, setLocalBingo] = useState<LocalBingoRealtimeState>({
     gameState: {
       roundNumber: 1,
@@ -767,11 +889,12 @@ export function useAlyneRealtime(
       ? `?participantId=${encodeURIComponent(participantIdRef.current)}`
       : '';
     try {
-      const [quiz, photos, correio, alphabet, bingoRes] = await Promise.all([
+      const [quiz, photos, correio, alphabet, generalRanking, bingoRes] = await Promise.all([
         apiJson<PublicQuizState>(`/api/quiz/state${qParam}`),
         apiJson<PublicPhotosState>(`/api/photos/state${qParam}`),
         apiJson<PublicCorreioState>(`/api/correio/state${qParam}`),
         apiJson<PublicAlphabetState>(`/api/alphabet/state${qParam}`),
+        apiJson<PublicGeneralRankingState>(`/api/general-ranking/state${qParam}`),
         apiJson<{ gameState: PublicGameState; participant: Participant | null }>(
           `/api/bingo/state${qParam}`,
         ),
@@ -781,6 +904,7 @@ export function useAlyneRealtime(
       setPhotosState(photos);
       setCorreioState(correio);
       setAlphabetState(alphabet);
+      setGeneralRankingState(generalRanking);
       setBackendError(null);
       setLocalBingo((prev) => ({
         ...prev,
@@ -790,16 +914,18 @@ export function useAlyneRealtime(
 
       if (adminTokenRef.current) {
         const token = adminTokenRef.current;
-        const [aQuiz, aPhotos, aCorreio, aAlphabet] = await Promise.all([
+        const [aQuiz, aPhotos, aCorreio, aAlphabet, aGeneralRanking] = await Promise.all([
           fetchAdminQuizApi(token).catch(() => null),
           fetchAdminPhotosApi(token).catch(() => null),
           fetchAdminCorreioApi(token).catch(() => null),
           fetchAdminAlphabetApi(token).catch(() => null),
+          fetchAdminGeneralRankingApi(token).catch(() => null),
         ]);
         if (aQuiz) setAdminQuizState(aQuiz);
         if (aPhotos) setAdminPhotosState(aPhotos);
         if (aCorreio) setAdminCorreioState(aCorreio);
         if (aAlphabet) setAdminAlphabetState(aAlphabet);
+        if (aGeneralRanking) setAdminGeneralRankingState(aGeneralRanking);
         if (useLocalBingoFallback) {
           const aBingo = await apiJson<{ gameState: PublicGameState; participants: Participant[] }>(
             '/api/admin/bingo/participants',
@@ -854,6 +980,10 @@ export function useAlyneRealtime(
       onAlphabetUpdate: (pub, admin) => {
         setAlphabetState(pub);
         if (admin) setAdminAlphabetState(admin);
+      },
+      onGeneralRankingUpdate: (pub, admin) => {
+        setGeneralRankingState(pub);
+        if (admin) setAdminGeneralRankingState(admin);
       },
       onClockOffset: (offsetMs) => setClockOffsetMs(offsetMs),
       onReady: () => {
@@ -937,11 +1067,13 @@ export function useAlyneRealtime(
             photos?: PublicPhotosState;
             correio?: PublicCorreioState;
             alphabet?: PublicAlphabetState;
+            generalRanking?: PublicGeneralRankingState;
             bingo?: { gameState: PublicGameState; participant: Participant | null };
             adminQuiz?: AdminQuizState;
             adminPhotos?: AdminPhotosState;
             adminCorreio?: AdminCorreioState;
             adminAlphabet?: AdminAlphabetState;
+            adminGeneralRanking?: AdminGeneralRankingState;
             adminBingoParticipants?: Participant[];
             data?: unknown;
             adminData?: unknown;
@@ -963,6 +1095,7 @@ export function useAlyneRealtime(
               setAlphabetState(msg.alphabet);
               setClockOffsetMs(msg.alphabet.serverNow - Date.now());
             }
+            if (msg.generalRanking) setGeneralRankingState(msg.generalRanking);
             if (msg.bingo) {
               setLocalBingo((prev) => ({
                 ...prev,
@@ -975,6 +1108,7 @@ export function useAlyneRealtime(
             if (msg.adminPhotos) setAdminPhotosState(msg.adminPhotos);
             if (msg.adminCorreio) setAdminCorreioState(msg.adminCorreio);
             if (msg.adminAlphabet) setAdminAlphabetState(msg.adminAlphabet);
+            if (msg.adminGeneralRanking) setAdminGeneralRankingState(msg.adminGeneralRanking);
             setInitialSyncDone(true);
           } else if (msg.type === 'quiz:update' && msg.data) {
             const nextQuiz = msg.data as PublicQuizState;
@@ -992,6 +1126,9 @@ export function useAlyneRealtime(
             setAlphabetState(nextAlphabet);
             setClockOffsetMs(nextAlphabet.serverNow - Date.now());
             if (msg.adminData) setAdminAlphabetState(msg.adminData as AdminAlphabetState);
+          } else if (msg.type === 'general-ranking:update' && msg.data) {
+            setGeneralRankingState(msg.data as PublicGeneralRankingState);
+            if (msg.adminData) setAdminGeneralRankingState(msg.adminData as AdminGeneralRankingState);
           } else if (msg.type === 'bingo:update' && msg.data) {
             setLocalBingo((prev) => ({
               gameState: msg.data as PublicGameState,
@@ -1096,6 +1233,10 @@ export function useAlyneRealtime(
     setAlphabetState,
     adminAlphabetState,
     setAdminAlphabetState,
+    generalRankingState,
+    setGeneralRankingState,
+    adminGeneralRankingState,
+    setAdminGeneralRankingState,
     localBingo,
     setLocalBingo,
     clockOffsetMs,
@@ -1105,4 +1246,5 @@ export function useAlyneRealtime(
     refreshHttpFallback,
   };
 }
+
 

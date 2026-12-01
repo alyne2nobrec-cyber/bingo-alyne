@@ -2,6 +2,7 @@ import React from 'react';
 import {
   ArrowRight,
   Camera,
+  Crown,
   Grid3X3,
   HelpCircle,
   LogOut,
@@ -16,6 +17,7 @@ import type {
   GameModuleId,
   PublicAlphabetState,
   PublicCorreioState,
+  PublicGeneralRankingState,
   PublicPhotosState,
   PublicQuizState,
 } from '../shared/games';
@@ -28,6 +30,7 @@ interface GamesHubProps {
   photosState: PublicPhotosState;
   correioState: PublicCorreioState;
   alphabetState: PublicAlphabetState;
+  generalRankingState: PublicGeneralRankingState;
   onSelectGame: (game: GameModuleId) => void;
   onOpenAdmin: () => void;
   onOpenQr: () => void;
@@ -41,6 +44,7 @@ export const GamesHub: React.FC<GamesHubProps> = ({
   photosState,
   correioState,
   alphabetState,
+  generalRankingState,
   onSelectGame,
   onOpenAdmin,
   onOpenQr,
@@ -82,6 +86,29 @@ export const GamesHub: React.FC<GamesHubProps> = ({
         : alphabetState.status === 'published'
           ? 'Resultado liberado · Confira sua pontuação e o pódio'
           : 'Aguardando o organizador iniciar a rodada';
+
+  const rankingVisible = Boolean(generalRankingState.published || generalRankingState.winnerDeclaration);
+  const rankingBadgeText = generalRankingState.winnerDeclaration
+    ? 'Vencedor declarado'
+    : !rankingVisible
+      ? 'Aguardando revelação'
+      : generalRankingState.isPartial
+        ? 'Placar parcial'
+        : 'Placar oficial';
+
+  const rankingStatusText = generalRankingState.winnerDeclaration
+    ? generalRankingState.winnerDeclaration.winners.length > 1
+      ? `Empate oficial: ${generalRankingState.winnerDeclaration.winners.map((w) => w.name).join(' e ')}`
+      : `Vencedor geral: ${generalRankingState.winnerDeclaration.winners[0]?.name ?? 'Declarado'}`
+    : !rankingVisible
+      ? 'Ranking geral será revelado pelo organizador'
+      : generalRankingState.myEntry
+        ? `Sua posição: ${generalRankingState.myEntry.rank}º lugar · ${
+            Number.isInteger(generalRankingState.myEntry.total)
+              ? generalRankingState.myEntry.total
+              : generalRankingState.myEntry.total.toFixed(1).replace('.', ',')
+          } pts`
+        : `${generalRankingState.totalParticipantsCount} participantes no placar`;
 
   return (
     <div className="min-h-[100dvh] flex flex-col pb-12">
@@ -282,7 +309,7 @@ export const GamesHub: React.FC<GamesHubProps> = ({
           <button
             type="button"
             onClick={() => onSelectGame('alphabet')}
-            className="retro-btn group md:col-span-2 text-left bg-[#FFFDF9] hover:bg-[#FFF9F2] border-2 border-[#4A0D12] rounded-3xl p-5 sm:p-6 retro-shadow-md flex flex-col justify-between gap-5 cursor-pointer"
+            className="retro-btn group text-left bg-[#FFFDF9] hover:bg-[#FFF9F2] border-2 border-[#4A0D12] rounded-3xl p-5 sm:p-6 retro-shadow-md flex flex-col justify-between gap-5 cursor-pointer"
           >
             <div>
               <div className="flex items-start justify-between gap-3">
@@ -312,6 +339,41 @@ export const GamesHub: React.FC<GamesHubProps> = ({
               </span>
             </div>
           </button>
+
+          {/* 6. Ranking Geral */}
+          <button
+            type="button"
+            onClick={() => onSelectGame('ranking')}
+            className="retro-btn group text-left bg-[#FFF8EB] hover:bg-[#FFFDF9] border-2 border-[#4A0D12] rounded-3xl p-5 sm:p-6 retro-shadow-md flex flex-col justify-between gap-5 cursor-pointer"
+          >
+            <div>
+              <div className="flex items-start justify-between gap-3">
+                <div className="w-12 h-12 rounded-2xl bg-[#F59E0B] text-[#2B1215] border-2 border-[#4A0D12] flex items-center justify-center shrink-0">
+                  <Crown className="w-6 h-6" />
+                </div>
+                <span className="text-xs font-bold text-[#D62828] tabular-nums">
+                  {rankingBadgeText}
+                </span>
+              </div>
+
+              <h2 className="mt-4 font-display text-2xl font-extrabold text-[#2B1215] group-hover:text-[#D62828] transition-colors">
+                Ranking Geral 🏆
+              </h2>
+              <p className="mt-1.5 text-sm text-[#6E474B] leading-relaxed">
+                Placar consolidado da festa! Soma seu desempenho no Bingo, Quiz, Click &amp; Awards, Correio Elegante e Corrida do Alfabeto para eleger o grande campeão.
+              </p>
+            </div>
+
+            <div className="pt-3 border-t border-[#E4A59F]/60 flex items-center justify-between gap-2 text-sm">
+              <span className="font-semibold text-[#6E474B] tabular-nums truncate">
+                {rankingStatusText}
+              </span>
+              <span className="inline-flex items-center gap-1 font-display font-extrabold text-[#D62828] shrink-0">
+                <span>Ver placar</span>
+                <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
+              </span>
+            </div>
+          </button>
         </section>
 
         {/* Quick Podium Summary if any winners exist */}
@@ -319,12 +381,26 @@ export const GamesHub: React.FC<GamesHubProps> = ({
           quizState.status === 'closed' ||
           photosState.winnerDeclaration ||
           correioState.winnerDeclaration ||
-          alphabetState.publishedRoundsCount > 0) && (
+          alphabetState.publishedRoundsCount > 0 ||
+          generalRankingState.winnerDeclaration ||
+          generalRankingState.published) && (
           <section className="bg-[#FFE3EA]/65 border-2 border-[#4A0D12] rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 text-sm font-bold text-[#2B1215]">
               <Trophy className="w-5 h-5 text-[#D62828] shrink-0" />
-              <span>Já temos campeões consagrados na festa! Confira os pódios dentro de cada jogo.</span>
+              <span>
+                {generalRankingState.winnerDeclaration
+                  ? 'Grande vencedor da festa já foi consagrado no Ranking Geral!'
+                  : 'Já temos campeões consagrados na festa! Confira os pódios e o Ranking Geral.'}
+              </span>
             </div>
+            <button
+              type="button"
+              onClick={() => onSelectGame('ranking')}
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-[#FFFDF9] hover:bg-[#FDF5EA] border-2 border-[#4A0D12] font-display font-extrabold text-xs sm:text-sm text-[#D62828] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <Crown className="w-4 h-4" />
+              <span>Abrir Ranking Geral</span>
+            </button>
           </section>
         )}
       </main>

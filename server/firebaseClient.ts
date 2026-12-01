@@ -1,6 +1,6 @@
 import dotenv from 'dotenv';
 import { getApps, initializeApp, type FirebaseApp } from 'firebase/app';
-import { getFirestore, type Firestore } from 'firebase/firestore';
+import { getFirestore, type Firestore } from 'firebase/firestore/lite';
 
 dotenv.config();
 

@@ -4,7 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore/lite';
 import { WebSocket, WebSocketServer } from 'ws';
 import { GoogleGenAI, Type } from '@google/genai';
 import { isCloudinaryConfigured } from './server/cloudinary.ts';
@@ -19,6 +19,7 @@ import {
   controlQuiz,
   createQuizQuestion,
   declareCorreioWinner,
+  declareGeneralWinner,
   declarePhotoWinner,
   deleteCorreioMessageByOwner,
   deletePhotoEntryByOwner,
@@ -28,9 +29,11 @@ import {
   editPhotoEntry,
   endAlphabetRoundNow,
   ensureParticipantLoaded,
+  exportGeneralRankingCsv,
   flushPersistSync,
   getAdminAlphabetState,
   getAdminCorreioState,
+  getAdminGeneralRankingState,
   getAdminPhotosState,
   getAdminQuizState,
   getLocalAdminPin,
@@ -39,9 +42,11 @@ import {
   getParticipantById,
   getPublicAlphabetState,
   getPublicCorreioState,
+  getPublicGeneralRankingState,
   getPublicPhotosState,
   getPublicQuizState,
   hydratePhotosFromFirestore,
+  hydrateQuizFromFirestore,
   joinLocalParticipant,
   listLocalBingoParticipants,
   lookupLocalParticipantByCode,
@@ -51,9 +56,11 @@ import {
   rejectLocalBingoClaim,
   removeCorreioMessageByAdmin,
   removePhotoByAdmin,
+  reopenGeneralRanking,
   resetAlphabetGame,
   resetLocalBingo,
   reviewAlphabetRoundAction,
+  setGeneralRankingPublished,
   setLocalAdminPin,
   setLocalBingoStatus,
   startAlphabetRound,
@@ -69,6 +76,7 @@ import {
   updateAlphabetRoundLetters,
   updateAlphabetSettings,
   updateCorreioSettings,
+  updateGeneralRankingSettings,
   updatePhotoSettings,
   updateQuizQuestion,
   updateQuizSettings,
@@ -240,6 +248,17 @@ function sendJson(ws: WebSocket, payload: unknown): void {
   }
 }
 
+function broadcastGeneralRankingUpdate(): void {
+  const adminGeneralRanking = getAdminGeneralRankingState();
+  for (const client of wsClients) {
+    sendJson(client.ws, {
+      type: 'general-ranking:update',
+      data: getPublicGeneralRankingState(client.participantId),
+      ...(client.isAdmin ? { adminData: adminGeneralRanking } : {}),
+    });
+  }
+}
+
 function broadcastQuizUpdate(): void {
   const connectedIds = getConnectedParticipantIds();
   const adminQuiz = getAdminQuizState(connectedIds);
@@ -250,6 +269,7 @@ function broadcastQuizUpdate(): void {
       ...(client.isAdmin ? { adminData: adminQuiz } : {}),
     });
   }
+  broadcastGeneralRankingUpdate();
 }
 
 function broadcastPhotosUpdate(): void {
@@ -261,6 +281,7 @@ function broadcastPhotosUpdate(): void {
       ...(client.isAdmin ? { adminData: adminPhotos } : {}),
     });
   }
+  broadcastGeneralRankingUpdate();
 }
 
 function broadcastCorreioUpdate(): void {
@@ -272,6 +293,7 @@ function broadcastCorreioUpdate(): void {
       ...(client.isAdmin ? { adminData: adminCorreio } : {}),
     });
   }
+  broadcastGeneralRankingUpdate();
 }
 
 function broadcastBingoUpdate(): void {
@@ -285,6 +307,7 @@ function broadcastBingoUpdate(): void {
       ...(client.isAdmin ? { adminParticipants } : {}),
     });
   }
+  broadcastGeneralRankingUpdate();
 }
 
 function broadcastAlphabetUpdate(): void {
@@ -297,6 +320,7 @@ function broadcastAlphabetUpdate(): void {
       ...(client.isAdmin ? { adminData: adminAlphabet } : {}),
     });
   }
+  broadcastGeneralRankingUpdate();
 }
 
 /* ============================================================================
@@ -1345,6 +1369,69 @@ app.post('/api/admin/alphabet/ai-suggest', requireAdmin, async (_req, res) => {
 });
 
 /* ============================================================================
+ * RANKING GERAL ROUTES (PLACAR CONSOLIDADO DA FESTA)
+ * ============================================================================ */
+
+app.get('/api/general-ranking/state', async (req, res) => {
+  const participantId = typeof req.query.participantId === 'string' ? req.query.participantId : null;
+  if (participantId) await ensureParticipantLoaded(participantId);
+  res.json(getPublicGeneralRankingState(participantId));
+});
+
+app.get('/api/admin/general-ranking/state', requireAdmin, (_req, res) => {
+  res.json(getAdminGeneralRankingState());
+});
+
+app.put('/api/admin/general-ranking/settings', requireAdmin, (req, res) => {
+  try {
+    const adminState = updateGeneralRankingSettings(req.body || {});
+    broadcastGeneralRankingUpdate();
+    res.json({ adminState });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao salvar configurações.' });
+  }
+});
+
+app.post('/api/admin/general-ranking/publish', requireAdmin, (req, res) => {
+  try {
+    const published = Boolean(req.body?.published);
+    const adminState = setGeneralRankingPublished(published);
+    broadcastGeneralRankingUpdate();
+    res.json({ adminState });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao atualizar publicação.' });
+  }
+});
+
+app.post('/api/admin/general-ranking/declare-winner', requireAdmin, (req, res) => {
+  try {
+    const rule = req.body?.tieBreakerRule || 'none';
+    const manualIds = Array.isArray(req.body?.manualParticipantIds)
+      ? req.body.manualParticipantIds.filter((x: unknown): x is string => typeof x === 'string')
+      : undefined;
+    const result = declareGeneralWinner(rule, manualIds);
+    broadcastGeneralRankingUpdate();
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao declarar vencedor geral.' });
+  }
+});
+
+app.post('/api/admin/general-ranking/reopen', requireAdmin, (_req, res) => {
+  try {
+    const adminState = reopenGeneralRanking();
+    broadcastGeneralRankingUpdate();
+    res.json({ adminState });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao reabrir ranking geral.' });
+  }
+});
+
+app.get('/api/admin/general-ranking/export', requireAdmin, (_req, res) => {
+  res.json(exportGeneralRankingCsv());
+});
+
+/* ============================================================================
  * HTTP + WEBSOCKET SERVER BOOTSTRAP
  * ============================================================================ */
 
@@ -1374,6 +1461,7 @@ server.on('upgrade', (req, socket, head) => {
         photos: getPublicPhotosState(meta.participantId),
         correio: getPublicCorreioState(meta.participantId),
         alphabet: getPublicAlphabetState(meta.participantId, connectedIds),
+        generalRanking: getPublicGeneralRankingState(meta.participantId),
         bingo: {
           gameState: getLocalPublicGameState(),
           participant: meta.participantId ? getLocalBingoParticipant(meta.participantId) : null,
@@ -1384,6 +1472,7 @@ server.on('upgrade', (req, socket, head) => {
               adminPhotos: getAdminPhotosState(),
               adminCorreio: getAdminCorreioState(),
               adminAlphabet: getAdminAlphabetState(connectedIds),
+              adminGeneralRanking: getAdminGeneralRankingState(),
               adminBingoParticipants: listLocalBingoParticipants(),
             }
           : {}),
@@ -1498,6 +1587,16 @@ async function startServer() {
     })
     .catch((err) => {
       console.warn('Initial Firestore photo hydration skipped:', err);
+    });
+
+  hydrateQuizFromFirestore()
+    .then((hydrated) => {
+      if (hydrated) {
+        broadcastQuizUpdate();
+      }
+    })
+    .catch((err) => {
+      console.warn('Initial Firestore quiz hydration skipped:', err);
     });
   process.on('SIGTERM', () => {
     flushPersistSync();

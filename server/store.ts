@@ -20,9 +20,11 @@ import {
 } from '../src/shared/bingo.ts';
 import {
   ALPHABET_SCORING_CONFIG,
+  DEFAULT_GENERAL_RANKING_SETTINGS,
   INITIAL_QUIZ_QUESTIONS,
   type AdminAlphabetState,
   type AdminCorreioState,
+  type AdminGeneralRankingState,
   type AdminPhotosState,
   type AdminQuizState,
   type AlphabetAnswerRecord,
@@ -37,12 +39,17 @@ import {
   type CorreioRankingEntry,
   type CorreioSettings,
   type CorreioWinnerDeclaration,
-  type PublicAlphabetState,
+  type GeneralRankingEntry,
+  type GeneralRankingSettings,
+  type GeneralRankingTieBreakerRule,
+  type GeneralWinnerDeclaration,
   type PhotoCompetitionSettings,
   type PhotoEntryPublic,
   type PhotoRankingEntry,
   type PhotoWinnerDeclaration,
+  type PublicAlphabetState,
   type PublicCorreioState,
+  type PublicGeneralRankingState,
   type PublicPhotosState,
   type PublicQuizQuestion,
   type PublicQuizState,
@@ -57,6 +64,12 @@ import {
   type SharedParticipant,
 } from '../src/shared/games.ts';
 import {
+  buildGeneralRankingCsv,
+  computeGeneralRanking,
+  resolveGeneralWinnerDeclaration,
+  sanitizeGeneralRankingSettings,
+} from '../src/shared/generalRanking.ts';
+import {
   drawRoundLetters,
   normalizeAlphabetWord,
   scoreAlphabetRound,
@@ -70,7 +83,7 @@ import {
   uploadImageToCloudinary,
 } from './cloudinary.ts';
 import { checkWord, hasDictionaryWord } from './dictionary.ts';
-import { doc, getDoc } from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore/lite';
 import { serverDb } from './firebaseClient.ts';
 import {
   createPhotoIndexInFirestore,
@@ -79,6 +92,10 @@ import {
   updatePhotoMetadataInFirestore,
   updatePhotoScoreInFirestore,
 } from './photoFirestoreIndex.ts';
+import {
+  fetchQuizStateFromFirestore,
+  syncQuizStateToFirestore,
+} from './quizFirestoreSync.ts';
 
 export const DATA_DIR = path.resolve(process.cwd(), 'data');
 export const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
@@ -169,6 +186,11 @@ interface StoreState {
     pastRounds: AlphabetRound[];
     answers: AlphabetAnswerRecord[];
   };
+  generalRanking: {
+    settings: GeneralRankingSettings;
+    winnerDeclaration: GeneralWinnerDeclaration | null;
+    lastUpdatedAt: string;
+  };
 }
 
 function createDefaultState(): StoreState {
@@ -239,6 +261,11 @@ function createDefaultState(): StoreState {
       },
       pastRounds: [],
       answers: [],
+    },
+    generalRanking: {
+      settings: sanitizeGeneralRankingSettings(DEFAULT_GENERAL_RANKING_SETTINGS),
+      winnerDeclaration: null,
+      lastUpdatedAt: new Date().toISOString(),
     },
   };
 }
@@ -356,6 +383,14 @@ function loadStateFromDisk(): StoreState {
           : defaults.alphabet.currentRound,
         pastRounds: Array.isArray(parsed.alphabet?.pastRounds) ? parsed.alphabet.pastRounds : [],
         answers: Array.isArray(parsed.alphabet?.answers) ? parsed.alphabet.answers : [],
+      },
+      generalRanking: {
+        settings: sanitizeGeneralRankingSettings(parsed.generalRanking?.settings),
+        winnerDeclaration: parsed.generalRanking?.winnerDeclaration ?? null,
+        lastUpdatedAt:
+          typeof parsed.generalRanking?.lastUpdatedAt === 'string'
+            ? parsed.generalRanking.lastUpdatedAt
+            : defaults.generalRanking.lastUpdatedAt,
       },
     };
   } catch (err) {
@@ -1349,6 +1384,7 @@ export function updateQuizSettings(input: Partial<QuizSettings>): QuizSettings {
     store.quiz.settings.showRanking = input.showRanking;
   }
   schedulePersist();
+  void syncQuizStateToFirestore(store.quiz.settings, store.quiz.questions);
   return store.quiz.settings;
 }
 
@@ -1388,6 +1424,7 @@ export function createQuizQuestion(input: {
   };
   store.quiz.questions.push(question);
   schedulePersist();
+  void syncQuizStateToFirestore(store.quiz.settings, store.quiz.questions);
   return question;
 }
 
@@ -1433,6 +1470,7 @@ export function updateQuizQuestion(
   };
   store.quiz.questions[idx] = updated;
   schedulePersist();
+  void syncQuizStateToFirestore(store.quiz.settings, store.quiz.questions);
   return updated;
 }
 
@@ -1451,6 +1489,7 @@ export function deleteQuizQuestion(questionId: string): void {
     }
   }
   schedulePersist();
+  void syncQuizStateToFirestore(store.quiz.settings, store.quiz.questions);
 }
 
 export function controlQuiz(action: 'finish' | 'reopen' | 'reset'): void {
@@ -1474,6 +1513,24 @@ export function controlQuiz(action: 'finish' | 'reopen' | 'reset'): void {
     }
   }
   schedulePersist();
+  void syncQuizStateToFirestore(store.quiz.settings, store.quiz.questions);
+}
+
+export async function hydrateQuizFromFirestore(): Promise<boolean> {
+  const remote = await fetchQuizStateFromFirestore();
+  if (!remote) {
+    await syncQuizStateToFirestore(store.quiz.settings, store.quiz.questions);
+    return false;
+  }
+
+  store.quiz.settings = remote.settings;
+  store.quiz.questions = remote.questions;
+  schedulePersist();
+
+  if (!remote.hasRemoteQuizDoc || !remote.hasRemoteQuestionsCollection) {
+    await syncQuizStateToFirestore(store.quiz.settings, store.quiz.questions);
+  }
+  return true;
 }
 
 /* ============================================================================
@@ -3157,4 +3214,179 @@ export function reviewAlphabetRoundAction(input: {
     }
   }
 }
+
+/* ============================================================================
+ * RANKING GERAL (PLACAR CONSOLIDADO DA FESTA)
+ * ============================================================================ */
+
+function computeStoreGeneralRanking() {
+  closeAlphabetRoundIfExpired();
+  const alphabetData = getAlphabetCumulativeData();
+  const participants = Object.values(store.participants).map((p) => ({
+    id: p.id,
+    name: p.name,
+    bingoMarkedCount: countMarkedNonFree(normalizeMarked(p.marked)),
+  }));
+
+  return computeGeneralRanking({
+    settings: store.generalRanking.settings,
+    participants,
+    bingoWinners: store.bingo.winners,
+    quizRanking: computeQuizRanking(),
+    photoRanking: computePhotoRanking(),
+    // Uso interno por participantId: não expõe autor oculto antes da liberação.
+    correioRanking: computeCorreioRanking(true),
+    alphabetCumulativeRanking: alphabetData.cumulativeRanking,
+    gamesStatus: {
+      bingoStatus: store.bingo.status,
+      quizStatus: store.quiz.settings.status,
+      quizShowRanking: store.quiz.settings.showRanking,
+      photosStatus: store.photos.settings.status,
+      photosHasWinner: store.photos.winnerDeclaration !== null,
+      photosShowRanking: store.photos.settings.showRanking,
+      correioStatus: store.correio.settings.status,
+      correioHasWinner: store.correio.winnerDeclaration !== null,
+      correioShowRanking: store.correio.settings.showRanking,
+      alphabetRoundStatus: store.alphabet.currentRound.status,
+      alphabetPublishedRoundsCount: alphabetData.publishedRoundsCount,
+    },
+  });
+}
+
+export function getPublicGeneralRankingState(
+  participantId: string | null,
+): PublicGeneralRankingState {
+  const computed = computeStoreGeneralRanking();
+  const winnerDeclaration = store.generalRanking.winnerDeclaration;
+  const isVisible = computed.settings.published || winnerDeclaration !== null;
+
+  const activeRanking: GeneralRankingEntry[] | null = !isVisible
+    ? null
+    : winnerDeclaration
+      ? winnerDeclaration.rankingSnapshot
+      : computed.ranking;
+
+  const myEntry =
+    participantId && activeRanking
+      ? activeRanking.find((entry) => entry.participantId === participantId) ?? null
+      : null;
+
+  return {
+    settings: computed.settings,
+    published: computed.settings.published,
+    isPartial: winnerDeclaration ? winnerDeclaration.isPartial : computed.isPartial,
+    hasWinnerDeclaration: winnerDeclaration !== null,
+    games: winnerDeclaration ? winnerDeclaration.gamesSnapshot : computed.games,
+    ranking: activeRanking,
+    myEntry,
+    totalParticipantsCount: Object.keys(store.participants).length,
+    winnerDeclaration: isVisible ? winnerDeclaration : null,
+    lastUpdatedAt: store.generalRanking.lastUpdatedAt,
+  };
+}
+
+export function getAdminGeneralRankingState(): AdminGeneralRankingState {
+  const computed = computeStoreGeneralRanking();
+  return {
+    settings: computed.settings,
+    isPartial: computed.isPartial,
+    games: computed.games,
+    ranking: computed.ranking,
+    tiedFirstPlaceIds: computed.tiedFirstPlaceIds,
+    hasAutomaticTieAtFirst: computed.hasAutomaticTieAtFirst,
+    totalParticipantsCount: Object.keys(store.participants).length,
+    winnerDeclaration: store.generalRanking.winnerDeclaration,
+    lastUpdatedAt: store.generalRanking.lastUpdatedAt,
+  };
+}
+
+export function updateGeneralRankingSettings(
+  input: Partial<GeneralRankingSettings>,
+): AdminGeneralRankingState {
+  const current = store.generalRanking.settings;
+  const merged = sanitizeGeneralRankingSettings({
+    method: input.method ?? current.method,
+    bingoPointsPerWin:
+      input.bingoPointsPerWin !== undefined
+        ? input.bingoPointsPerWin
+        : current.bingoPointsPerWin,
+    published: input.published !== undefined ? input.published : current.published,
+    weights: {
+      ...current.weights,
+      ...(input.weights || {}),
+    },
+    includedGames: {
+      ...current.includedGames,
+      ...(input.includedGames || {}),
+    },
+  });
+
+  store.generalRanking.settings = merged;
+  store.generalRanking.lastUpdatedAt = new Date().toISOString();
+  schedulePersist();
+  return getAdminGeneralRankingState();
+}
+
+export function setGeneralRankingPublished(published: boolean): AdminGeneralRankingState {
+  store.generalRanking.settings = sanitizeGeneralRankingSettings({
+    ...store.generalRanking.settings,
+    published: Boolean(published),
+  });
+  store.generalRanking.lastUpdatedAt = new Date().toISOString();
+  schedulePersist();
+  return getAdminGeneralRankingState();
+}
+
+export function declareGeneralWinner(
+  tieBreakerRule: GeneralRankingTieBreakerRule,
+  manualParticipantIds?: string[],
+): { declaration: GeneralWinnerDeclaration; adminState: AdminGeneralRankingState } {
+  const computed = computeStoreGeneralRanking();
+  const declaration = resolveGeneralWinnerDeclaration({
+    computed,
+    tieBreakerRule,
+    manualParticipantIds,
+  });
+
+  store.generalRanking.winnerDeclaration = declaration;
+  store.generalRanking.settings = sanitizeGeneralRankingSettings({
+    ...store.generalRanking.settings,
+    published: true,
+  });
+  store.generalRanking.lastUpdatedAt = declaration.declaredAt;
+  flushPersistSync();
+
+  return {
+    declaration,
+    adminState: getAdminGeneralRankingState(),
+  };
+}
+
+export function reopenGeneralRanking(): AdminGeneralRankingState {
+  store.generalRanking.winnerDeclaration = null;
+  store.generalRanking.lastUpdatedAt = new Date().toISOString();
+  flushPersistSync();
+  return getAdminGeneralRankingState();
+}
+
+export function exportGeneralRankingCsv() {
+  const adminState = getAdminGeneralRankingState();
+  const rankingToExport = adminState.winnerDeclaration
+    ? adminState.winnerDeclaration.rankingSnapshot
+    : adminState.ranking;
+  const gamesToExport = adminState.winnerDeclaration
+    ? adminState.winnerDeclaration.gamesSnapshot
+    : adminState.games;
+  const csv = buildGeneralRankingCsv(rankingToExport, gamesToExport);
+  const exportedAt = new Date().toISOString();
+  return {
+    filename: `ranking-geral-alyne-games-${Date.now()}.csv`,
+    csv,
+    exportedAt,
+    settings: adminState.settings,
+    ranking: rankingToExport,
+    winnerDeclaration: adminState.winnerDeclaration,
+  };
+}
+
 

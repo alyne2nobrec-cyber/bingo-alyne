@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Crown,
   Dices,
   Download,
   Eye,
@@ -59,6 +60,7 @@ import {
 import type {
   AdminAlphabetState,
   AdminCorreioState,
+  AdminGeneralRankingState,
   AdminPhotosState,
   AdminQuizState,
 } from '../shared/games';
@@ -66,6 +68,7 @@ import { playBingoFanfare } from '../utils/sound';
 import { AlphabetAdminSection } from './AlphabetAdminSection';
 import { BingoCardGrid } from './BingoCardGrid';
 import { CorreioAdminSection } from './CorreioAdminSection';
+import { GeneralRankingAdminSection } from './GeneralRankingAdminSection';
 import { PhotosAdminSection } from './PhotosAdminSection';
 import { QuizAdminSection } from './QuizAdminSection';
 import { RetroBrandMark } from './RetroBrandMark';
@@ -82,6 +85,8 @@ interface OrganizerPanelProps {
   onAdminCorreioUpdate: (next: AdminCorreioState) => void;
   adminAlphabetState: AdminAlphabetState | null;
   onAdminAlphabetUpdate: (next: AdminAlphabetState) => void;
+  adminGeneralRankingState: AdminGeneralRankingState | null;
+  onAdminGeneralRankingUpdate: (next: AdminGeneralRankingState) => void;
   clockOffsetMs: number;
   adminToken: string | null;
   onAdminTokenChange: (token: string | null) => void;
@@ -97,6 +102,7 @@ type AdminTab =
   | 'photos'
   | 'correio'
   | 'alphabet'
+  | 'ranking'
   | 'qrcode';
 
 export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
@@ -111,6 +117,8 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
   onAdminCorreioUpdate,
   adminAlphabetState,
   onAdminAlphabetUpdate,
+  adminGeneralRankingState,
+  onAdminGeneralRankingUpdate,
   clockOffsetMs,
   adminToken,
   onAdminTokenChange,
@@ -614,14 +622,14 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
         <div
           role="tablist"
           aria-label="Seções do painel"
-          className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 p-1.5 bg-[#F6E7D3] border-2 border-[#4A0D12] rounded-2xl"
+          className="flex flex-wrap gap-1.5 p-1.5 bg-[#F6E7D3] border-2 border-[#4A0D12] rounded-2xl"
         >
           <button
             type="button"
             role="tab"
             aria-selected={tab === 'claims'}
             onClick={() => setTab('claims')}
-            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[44px] flex-1 min-w-[125px] sm:min-w-0 px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               tab === 'claims'
                 ? 'bg-[#D62828] text-white'
                 : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
@@ -636,7 +644,7 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
             role="tab"
             aria-selected={tab === 'quiz'}
             onClick={() => setTab('quiz')}
-            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[44px] flex-1 min-w-[110px] sm:min-w-0 px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               tab === 'quiz'
                 ? 'bg-[#D62828] text-white'
                 : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
@@ -651,7 +659,7 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
             role="tab"
             aria-selected={tab === 'photos'}
             onClick={() => setTab('photos')}
-            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[44px] flex-1 min-w-[135px] sm:min-w-0 px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               tab === 'photos'
                 ? 'bg-[#D62828] text-white'
                 : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
@@ -666,7 +674,7 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
             role="tab"
             aria-selected={tab === 'correio'}
             onClick={() => setTab('correio')}
-            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[44px] flex-1 min-w-[135px] sm:min-w-0 px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               tab === 'correio'
                 ? 'bg-[#D62828] text-white'
                 : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
@@ -681,7 +689,7 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
             role="tab"
             aria-selected={tab === 'alphabet'}
             onClick={() => setTab('alphabet')}
-            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[44px] flex-1 min-w-[115px] sm:min-w-0 px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               tab === 'alphabet'
                 ? 'bg-[#D62828] text-white'
                 : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
@@ -694,9 +702,24 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
           <button
             type="button"
             role="tab"
+            aria-selected={tab === 'ranking'}
+            onClick={() => setTab('ranking')}
+            className={`min-h-[44px] flex-1 min-w-[135px] sm:min-w-0 px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              tab === 'ranking'
+                ? 'bg-[#D62828] text-white'
+                : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
+            }`}
+          >
+            <Crown className="w-4 h-4 shrink-0" />
+            <span>Ranking Geral</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
             aria-selected={tab === 'participants'}
             onClick={() => setTab('participants')}
-            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[44px] flex-1 min-w-[145px] sm:min-w-0 px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               tab === 'participants'
                 ? 'bg-[#D62828] text-white'
                 : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
@@ -711,7 +734,7 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
             role="tab"
             aria-selected={tab === 'winners'}
             onClick={() => setTab('winners')}
-            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[44px] flex-1 min-w-[135px] sm:min-w-0 px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               tab === 'winners'
                 ? 'bg-[#D62828] text-white'
                 : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
@@ -726,7 +749,7 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
             role="tab"
             aria-selected={tab === 'qrcode'}
             onClick={() => setTab('qrcode')}
-            className={`min-h-[44px] px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`min-h-[44px] flex-1 min-w-[110px] sm:min-w-0 px-3 py-2 rounded-xl font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
               tab === 'qrcode'
                 ? 'bg-[#D62828] text-white'
                 : 'text-[#2B1215] hover:bg-[#FFFDF9]/60'
@@ -1343,6 +1366,7 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
             adminQuizState={adminQuizState}
             onAdminQuizUpdate={onAdminQuizUpdate}
             onFeedback={setFeedback}
+            onPermissionDenied={onPermissionDenied}
           />
         )}
 
@@ -1370,6 +1394,15 @@ export const OrganizerPanel: React.FC<OrganizerPanelProps> = ({
             adminAlphabetState={adminAlphabetState}
             clockOffsetMs={clockOffsetMs}
             onAdminAlphabetUpdate={onAdminAlphabetUpdate}
+            onFeedback={setFeedback}
+          />
+        )}
+
+        {tab === 'ranking' && (
+          <GeneralRankingAdminSection
+            adminToken={adminToken}
+            adminGeneralRankingState={adminGeneralRankingState}
+            onAdminGeneralRankingUpdate={onAdminGeneralRankingUpdate}
             onFeedback={setFeedback}
           />
         )}

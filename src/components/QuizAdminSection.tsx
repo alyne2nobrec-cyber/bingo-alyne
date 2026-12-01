@@ -20,6 +20,7 @@ import {
   updateQuizQuestionApi,
   updateQuizSettingsApi,
 } from '../services/gamesApi';
+import { isFirestorePermissionError } from '../services/gamesFirestore';
 import type { AdminQuizState, QuizQuestion, QuizTimerDuration } from '../shared/games';
 
 interface QuizAdminSectionProps {
@@ -27,6 +28,7 @@ interface QuizAdminSectionProps {
   adminQuizState: AdminQuizState | null;
   onAdminQuizUpdate: (next: AdminQuizState) => void;
   onFeedback: (msg: string) => void;
+  onPermissionDenied?: () => void;
 }
 
 const LETTERS = ['A', 'B', 'C', 'D'] as const;
@@ -36,6 +38,7 @@ export const QuizAdminSection: React.FC<QuizAdminSectionProps> = ({
   adminQuizState,
   onAdminQuizUpdate,
   onFeedback,
+  onPermissionDenied,
 }) => {
   const [busy, setBusy] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -49,7 +52,11 @@ export const QuizAdminSection: React.FC<QuizAdminSectionProps> = ({
   useEffect(() => {
     fetchAdminQuizApi(adminToken)
       .then(onAdminQuizUpdate)
-      .catch(() => {});
+      .catch((err) => {
+        if (isFirestorePermissionError(err)) {
+          onPermissionDenied?.();
+        }
+      });
   }, [adminToken]);
 
   async function runAction(fn: () => Promise<void>, successMsg?: string) {
@@ -58,7 +65,14 @@ export const QuizAdminSection: React.FC<QuizAdminSectionProps> = ({
       await fn();
       if (successMsg) onFeedback(successMsg);
     } catch (err) {
-      onFeedback(err instanceof Error ? err.message : 'Erro ao executar ação do Quiz.');
+      if (isFirestorePermissionError(err)) {
+        onPermissionDenied?.();
+        onFeedback(
+          'Publique as regras atualizadas do Firestore no Console do Firebase para salvar as perguntas.',
+        );
+      } else {
+        onFeedback(err instanceof Error ? err.message : 'Erro ao executar ação do Quiz.');
+      }
     } finally {
       setBusy(false);
     }

@@ -19,7 +19,6 @@ import {
   normalizeMarked,
   type Participant,
   type PublicGameState,
-  type WinnerRecord,
   type WinningLine,
 } from './shared/bingo';
 import type { GameModuleId } from './shared/games';
@@ -29,6 +28,8 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { FirestoreSetupBanner } from './components/FirestoreSetupBanner';
 import { GameView } from './components/GameView';
 import { GamesHub } from './components/GamesHub';
+import { GeneralRankingView } from './components/GeneralRankingView';
+import { GeneralWinnerCelebrationModal } from './components/GeneralWinnerCelebrationModal';
 import { JoinScreen } from './components/JoinScreen';
 import { OrganizerPanel } from './components/OrganizerPanel';
 import { PhotoCompetitionView } from './components/PhotoCompetitionView';
@@ -63,7 +64,7 @@ function getInitialRouteState(): {
   const urlPid = url.searchParams.get('p');
   const storedPid = window.localStorage.getItem(PARTICIPANT_STORAGE_KEY);
   const gameParam = url.searchParams.get('game');
-  const validGames: GameModuleId[] = ['hub', 'bingo', 'quiz', 'photos', 'correio', 'alphabet'];
+  const validGames: GameModuleId[] = ['hub', 'bingo', 'quiz', 'photos', 'correio', 'alphabet', 'ranking'];
   const initialGame: GameModuleId =
     gameParam && validGames.includes(gameParam as GameModuleId)
       ? (gameParam as GameModuleId)
@@ -95,12 +96,13 @@ export default function App() {
   const [showQrModal, setShowQrModal] = useState(false);
   const [showClaimModal, setShowClaimModal] = useState(false);
   const [claimWinningLines, setClaimWinningLines] = useState<WinningLine[]>([]);
-  const [celebratingWinner, setCelebratingWinner] = useState<WinnerRecord | null>(null);
   const [showWinnersModal, setShowWinnersModal] = useState(false);
+  const [showGeneralWinnerModal, setShowGeneralWinnerModal] = useState(false);
   const [toastError, setToastError] = useState<string | null>(null);
   const [firestoreNeedsRules, setFirestoreNeedsRules] = useState(false);
 
   const seenWinnerIdsRef = useRef<Set<string> | null>(null);
+  const seenGeneralWinnerDeclaredAtRef = useRef<string | null | undefined>(undefined);
   const syncedParticipantKeyRef = useRef<string>('');
   const prevLocalParticipantRef = useRef<Participant | null>(null);
 
@@ -125,6 +127,9 @@ export default function App() {
     setAlphabetState,
     adminAlphabetState,
     setAdminAlphabetState,
+    generalRankingState,
+    adminGeneralRankingState,
+    setAdminGeneralRankingState,
     localBingo,
     setLocalBingo,
     clockOffsetMs,
@@ -278,10 +283,29 @@ export default function App() {
     ) {
       seenWinnerIdsRef.current.add(effectiveGameState.latestWinner.id);
       setShowClaimModal(false);
-      setCelebratingWinner(effectiveGameState.latestWinner);
       setShowWinnersModal(true);
     }
   }, [effectiveGameState, initialSyncDone]);
+
+  // Disparar tela comemorativa automaticamente quando o Vencedor Geral for declarado ao vivo
+  useEffect(() => {
+    const currentDeclaredAt = generalRankingState.winnerDeclaration?.declaredAt ?? null;
+    if (seenGeneralWinnerDeclaredAtRef.current === undefined) {
+      if (isFirebaseConfigured || initialSyncDone) {
+        seenGeneralWinnerDeclaredAtRef.current = currentDeclaredAt;
+      }
+      return;
+    }
+    if (!currentDeclaredAt) {
+      seenGeneralWinnerDeclaredAtRef.current = null;
+      setShowGeneralWinnerModal(false);
+      return;
+    }
+    if (currentDeclaredAt !== seenGeneralWinnerDeclaredAtRef.current) {
+      seenGeneralWinnerDeclaredAtRef.current = currentDeclaredAt;
+      setShowGeneralWinnerModal(true);
+    }
+  }, [generalRankingState.winnerDeclaration?.declaredAt, initialSyncDone]);
 
   // Mirror round-change and claim-rejection modal cleanup for local server Bingo
   useEffect(() => {
@@ -456,6 +480,8 @@ export default function App() {
           onAdminCorreioUpdate={setAdminCorreioState}
           adminAlphabetState={adminAlphabetState}
           onAdminAlphabetUpdate={setAdminAlphabetState}
+          adminGeneralRankingState={adminGeneralRankingState}
+          onAdminGeneralRankingUpdate={setAdminGeneralRankingState}
           clockOffsetMs={clockOffsetMs}
           adminToken={adminToken}
           onAdminTokenChange={setAdminToken}
@@ -465,11 +491,11 @@ export default function App() {
       ) : !effectiveParticipant ? (
         <JoinScreen
           gameState={effectiveGameState}
+          generalRankingState={generalRankingState}
           onJoinSuccess={handleJoinSuccess}
           onOpenAdmin={openAdminView}
           onOpenQr={() => setShowQrModal(true)}
           onOpenWinners={() => {
-            setCelebratingWinner(effectiveGameState.latestWinner);
             setShowWinnersModal(true);
           }}
         />
@@ -481,6 +507,7 @@ export default function App() {
           photosState={photosState}
           correioState={correioState}
           alphabetState={alphabetState}
+          generalRankingState={generalRankingState}
           onSelectGame={setActiveGame}
           onOpenAdmin={openAdminView}
           onOpenQr={() => setShowQrModal(true)}
@@ -500,7 +527,6 @@ export default function App() {
           onOpenAdmin={openAdminView}
           onOpenQr={() => setShowQrModal(true)}
           onOpenWinners={() => {
-            setCelebratingWinner(effectiveGameState.latestWinner);
             setShowWinnersModal(true);
           }}
           onSwitchPlayer={handleSwitchPlayer}
@@ -536,6 +562,15 @@ export default function App() {
           onOpenAdmin={openAdminView}
           onOpenQr={() => setShowQrModal(true)}
         />
+      ) : activeGame === 'ranking' ? (
+        <GeneralRankingView
+          participant={effectiveParticipant}
+          generalRankingState={generalRankingState}
+          onBackToHub={() => setActiveGame('hub')}
+          onOpenAdmin={openAdminView}
+          onOpenQr={() => setShowQrModal(true)}
+          onOpenCelebration={() => setShowGeneralWinnerModal(true)}
+        />
       ) : (
         <CorreioView
           participant={effectiveParticipant}
@@ -557,9 +592,24 @@ export default function App() {
 
       {showWinnersModal && (
         <WinnerCelebrationModal
-          winner={celebratingWinner || effectiveGameState.latestWinner}
-          winners={effectiveGameState.winners}
+          generalRankingState={generalRankingState}
+          currentParticipantId={effectiveParticipant?.id}
+          onOpenFullRanking={
+            effectiveParticipant
+              ? () => {
+                  setShowWinnersModal(false);
+                  setActiveGame('ranking');
+                }
+              : undefined
+          }
           onClose={() => setShowWinnersModal(false)}
+        />
+      )}
+
+      {showGeneralWinnerModal && (
+        <GeneralWinnerCelebrationModal
+          declaration={generalRankingState.winnerDeclaration}
+          onClose={() => setShowGeneralWinnerModal(false)}
         />
       )}
 
